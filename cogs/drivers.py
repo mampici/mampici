@@ -17,7 +17,7 @@ class DivisionButton(discord.ui.Button):
             if target_division == parent_view.division
             else discord.ButtonStyle.secondary
         )
-        super().__init__(label=f"Division {target_division}", style=style, row=0)
+        super().__init__(label=f"D{target_division}", style=style, row=0)
         self.parent_view = parent_view
         self.target_division = target_division
 
