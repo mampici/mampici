@@ -9,6 +9,21 @@ def money(amount: int) -> str:
     return f"${amount:,}"
 
 
+def chunk_lines(lines, limit=1000):
+    chunks, cur = [], []
+    size = 0
+    for line in lines:
+        extra = len(line) + 1
+        if cur and size + extra > limit:
+            chunks.append("\n".join(cur))
+            cur, size = [], 0
+        cur.append(line)
+        size += extra
+    if cur:
+        chunks.append("\n".join(cur))
+    return chunks
+
+
 LICENCE_STATUS_LABEL = {
     "valid": "✅ Valid",
     "pending": "🟡 Pending payment",
@@ -124,7 +139,10 @@ class SuperLicence(commands.Cog):
         if target.id == interaction.user.id and lic and lic["status"] in ("pending", "insufficient") and not lic["exempt"]:
             view = PayLicenceView(self, interaction.guild_id, target.id, season, lic["fee"])
             view.pay.label = f"Pay {money(lic['fee'])}"
-        await interaction.response.send_message(embed=embed, view=view)
+        if view:
+            await interaction.response.send_message(embed=embed, view=view)
+        else:
+            await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="openlicences", description="[Mod] Open Super Licence renewals for the next season.")
     @app_commands.describe(season="Season the licences are for (default: next season)")
@@ -159,9 +177,13 @@ class SuperLicence(commands.Cog):
             ),
             color=discord.Color.gold(),
         )
-        embed.add_field(name="Fees", value="\n".join(lines[:25]) or "*No drivers*", inline=False)
-        if len(lines) > 25:
-            embed.add_field(name="…and more", value=f"{len(lines) - 25} additional drivers use `/licences`.", inline=False)
+        if not lines:
+            lines = ["*No drivers*"]
+        shown = lines[:40]
+        for i, chunk in enumerate(chunk_lines(shown)):
+            embed.add_field(name="Fees" if i == 0 else "Fees (cont.)", value=chunk, inline=False)
+        if len(lines) > 40:
+            embed.add_field(name="…and more", value=f"{len(lines) - 40} additional drivers — see `/licences`.", inline=False)
         embed.set_footer(text="Drivers pay with /licence. Unpaid licences can be expired with /closelicences.")
         await interaction.followup.send(embed=embed)
 
@@ -219,10 +241,11 @@ class SuperLicence(commands.Cog):
             group = [r for r in rows if r["status"] == key and not r["exempt"]]
             if not group:
                 continue
-            text = "\n".join(f"**{r.get('driver_name') or r['user_id']}** (D{r['division']}) — {money(r['fee'])}" for r in group[:20])
-            if len(group) > 20:
-                text += f"\n…and {len(group) - 20} more"
-            embed.add_field(name=label, value=text, inline=True)
+            texts = [f"**{r.get('driver_name') or r['user_id']}** (D{r['division']}) — {money(r['fee'])}" for r in group[:25]]
+            for i, chunk in enumerate(chunk_lines(texts)):
+                embed.add_field(name=label if i == 0 else f"{label} (cont.)", value=chunk, inline=True)
+            if len(group) > 25:
+                embed.add_field(name=f"{label} (more)", value=f"…and {len(group) - 25} more", inline=True)
         exempt = [r for r in rows if r["exempt"]]
         if exempt:
             embed.add_field(
