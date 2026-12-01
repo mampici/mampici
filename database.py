@@ -1,0 +1,1201 @@
+import aiosqlite
+
+
+class Database:
+    def __init__(self, path: str):
+        self.path = path
+
+    @staticmethod
+    async def _add_missing_columns(db, table: str, columns: dict):
+        """Adds any columns an older database is missing. Returns (existing_columns, added_columns)."""
+        cursor = await db.execute(f"PRAGMA table_info({table})")
+        existing = {row[1] for row in await cursor.fetchall()}
+        added = []
+        for name, ddl in columns.items():
+            if name not in existing:
+                await db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+                added.append(name)
+        return existing, added
+
+    async def setup(self):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS teams (
+                    guild_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    division INTEGER NOT NULL,
+                    balance INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, name, division)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS team_principals (
+                    guild_id INTEGER NOT NULL,
+                    team_name TEXT NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, team_name)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS team_members (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    team_name TEXT NOT NULL,
+                    PRIMARY KEY (guild_id, user_id)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS drivers (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    driver_name TEXT,
+                    number TEXT,
+                    worth INTEGER NOT NULL DEFAULT 0,
+                    comment TEXT,
+                    best_wdc_finish INTEGER,
+                    PRIMARY KEY (guild_id, user_id)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS division_lineups (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    division INTEGER NOT NULL,
+                    team_name TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'driver',
+                    PRIMARY KEY (guild_id, user_id, division)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS guild_settings (
+                    guild_id INTEGER PRIMARY KEY,
+                    active_season INTEGER NOT NULL DEFAULT 2
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS seasons (
+                    guild_id INTEGER NOT NULL,
+                    season INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, season)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS driver_season_stats (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    season INTEGER NOT NULL,
+                    points REAL NOT NULL DEFAULT 0,
+                    wins INTEGER NOT NULL DEFAULT 0,
+                    podiums INTEGER NOT NULL DEFAULT 0,
+                    poles INTEGER NOT NULL DEFAULT 0,
+                    race_starts INTEGER NOT NULL DEFAULT 0,
+                    penalty_points INTEGER NOT NULL DEFAULT 0,
+                    qualifying_bans_active INTEGER NOT NULL DEFAULT 0,
+                    qualifying_bans_suspended INTEGER NOT NULL DEFAULT 0,
+                    race_bans_active INTEGER NOT NULL DEFAULT 0,
+                    race_bans_suspended INTEGER NOT NULL DEFAULT 0,
+                    d1_champion INTEGER NOT NULL DEFAULT 0,
+                    d2_champion INTEGER NOT NULL DEFAULT 0,
+                    d1_champion_team TEXT,
+                    d2_champion_team TEXT,
+                    PRIMARY KEY (guild_id, user_id, season)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS team_champions (
+                    guild_id INTEGER NOT NULL,
+                    team_name TEXT NOT NULL,
+                    division INTEGER NOT NULL,
+                    season INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, team_name, division, season)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS team_records (
+                    guild_id INTEGER NOT NULL,
+                    team_name TEXT NOT NULL,
+                    division INTEGER NOT NULL,
+                    best_wcc_finish INTEGER,
+                    best_wcc_season INTEGER,
+                    PRIMARY KEY (guild_id, team_name, division)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS economy_settings (
+                    guild_id INTEGER PRIMARY KEY,
+                    bets_channel_id INTEGER
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    division INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    channel_id INTEGER,
+                    message_id INTEGER,
+                    rate_exact REAL NOT NULL DEFAULT 10.0,
+                    rate_win REAL NOT NULL DEFAULT 5.0,
+                    rate_podium REAL NOT NULL DEFAULT 2.0,
+                    rate_top10 REAL NOT NULL DEFAULT 1.5,
+                    rate_dnf REAL NOT NULL DEFAULT 4.0,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS event_entries (
+                    event_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    PRIMARY KEY (event_id, user_id)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS event_odds (
+                    event_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    market TEXT NOT NULL,
+                    rate REAL NOT NULL,
+                    PRIMARY KEY (event_id, user_id, market)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS event_results (
+                    event_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    position INTEGER,
+                    dnf INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (event_id, user_id)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id INTEGER NOT NULL,
+                    event_id INTEGER NOT NULL,
+                    bettor_id INTEGER NOT NULL,
+                    driver_id INTEGER NOT NULL,
+                    market TEXT NOT NULL,
+                    position INTEGER,
+                    stake INTEGER NOT NULL,
+                    rate REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    payout INTEGER NOT NULL DEFAULT 0,
+                    channel_id INTEGER,
+                    message_id INTEGER,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+                """
+            )
+
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_settings (
+                    guild_id INTEGER PRIMARY KEY,
+                    answer_channel_id INTEGER
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_info_channels (
+                    guild_id INTEGER NOT NULL,
+                    channel_id INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, channel_id)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_knowledge (
+                    guild_id INTEGER NOT NULL,
+                    channel_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    author TEXT,
+                    created_at TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    PRIMARY KEY (guild_id, message_id)
+                )
+                """
+            )
+
+            # ---- In-place migrations: upgrade older databases without losing any data ----
+            await self._add_missing_columns(
+                db, "drivers",
+                {
+                    "worth": "INTEGER NOT NULL DEFAULT 0",
+                    "comment": "TEXT",
+                    "best_wdc_finish": "INTEGER",
+                    "best_wdc_season": "INTEGER",
+                    "best_wdc_division": "INTEGER",
+                },
+            )
+            await self._add_missing_columns(
+                db, "division_lineups", {"role": "TEXT NOT NULL DEFAULT 'driver'"}
+            )
+            await self._add_missing_columns(
+                db, "team_records", {"best_wcc_season": "INTEGER"}
+            )
+            existing, added = await self._add_missing_columns(
+                db, "driver_season_stats",
+                {
+                    "poles": "INTEGER NOT NULL DEFAULT 0",
+                    "race_starts": "INTEGER NOT NULL DEFAULT 0",
+                    "d1_champion_team": "TEXT",
+                    "d2_champion_team": "TEXT",
+                    "qualifying_bans_active": "INTEGER NOT NULL DEFAULT 0",
+                    "qualifying_bans_suspended": "INTEGER NOT NULL DEFAULT 0",
+                    "race_bans_active": "INTEGER NOT NULL DEFAULT 0",
+                    "race_bans_suspended": "INTEGER NOT NULL DEFAULT 0",
+                },
+            )
+            # Bans recorded before active/suspended existed are treated as active (runs only once).
+            if "qualifying_bans_active" in added and "qualifying_bans" in existing:
+                await db.execute(
+                    "UPDATE driver_season_stats SET qualifying_bans_active = qualifying_bans, "
+                    "race_bans_active = race_bans"
+                )
+
+            await db.commit()
+
+    # ---------------- Teams (money economy — per team PER DIVISION) ----------------
+
+    async def ensure_teams_initialized(self, guild_id: int):
+        from cogs.divisions import TEAMS, F2_TEAMS
+        async with aiosqlite.connect(self.path) as db:
+            for team_name in TEAMS:
+                for division in (1, 2):
+                    await db.execute(
+                        "INSERT OR IGNORE INTO teams (guild_id, name, division, balance) VALUES (?, ?, ?, 0)",
+                        (guild_id, team_name, division),
+                    )
+            for team_name in F2_TEAMS:
+                await db.execute(
+                    "INSERT OR IGNORE INTO teams (guild_id, name, division, balance) VALUES (?, ?, 3, 0)",
+                    (guild_id, team_name),
+                )
+            await db.commit()
+
+    async def get_team(self, guild_id: int, name: str, division: int):
+        await self.ensure_teams_initialized(guild_id)
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM teams WHERE guild_id = ? AND LOWER(name) = LOWER(?) AND division = ?",
+                (guild_id, name, division),
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def list_teams(self, guild_id: int, division: int):
+        await self.ensure_teams_initialized(guild_id)
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM teams WHERE guild_id = ? AND division = ? ORDER BY name COLLATE NOCASE",
+                (guild_id, division),
+            )
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+    async def get_all_team_names(self, guild_id: int):
+        """Distinct team names across all divisions, for self-service /chooseteam (unrelated to balances)."""
+        await self.ensure_teams_initialized(guild_id)
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT DISTINCT name FROM teams WHERE guild_id = ? ORDER BY name COLLATE NOCASE",
+                (guild_id,),
+            )
+            rows = await cursor.fetchall()
+            return [r[0] for r in rows]
+
+    async def get_team_balances_all_divisions(self, guild_id: int, name: str):
+        await self.ensure_teams_initialized(guild_id)
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT division, balance FROM teams WHERE guild_id = ? AND LOWER(name) = LOWER(?) ORDER BY division",
+                (guild_id, name),
+            )
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+    async def change_team_balance(self, guild_id: int, name: str, division: int, delta: int):
+        await self.ensure_teams_initialized(guild_id)
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "UPDATE teams SET balance = balance + ? WHERE guild_id = ? AND LOWER(name) = LOWER(?) AND division = ?",
+                (delta, guild_id, name, division),
+            )
+            await db.commit()
+        updated = await self.get_team(guild_id, name, division)
+        return updated["balance"] if updated else None
+
+    async def set_team_balance(self, guild_id: int, name: str, division: int, amount: int) -> bool:
+        await self.ensure_teams_initialized(guild_id)
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "UPDATE teams SET balance = ? WHERE guild_id = ? AND LOWER(name) = LOWER(?) AND division = ?",
+                (amount, guild_id, name, division),
+            )
+            await db.commit()
+        return True
+
+    async def get_team_leaderboard(self, guild_id: int, division: int, limit: int = 10):
+        await self.ensure_teams_initialized(guild_id)
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT name, balance FROM teams WHERE guild_id = ? AND division = ? ORDER BY balance DESC LIMIT ?",
+                (guild_id, division, limit),
+            )
+            return await cursor.fetchall()
+
+    # ---------------- Team Principals (one per team name, independent of division) ----------------
+
+    async def get_tp_team(self, guild_id: int, user_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT team_name FROM team_principals WHERE guild_id = ? AND user_id = ?",
+                (guild_id, user_id),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
+    async def get_team_tp(self, guild_id: int, team_name: str):
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT user_id FROM team_principals WHERE guild_id = ? AND LOWER(team_name) = LOWER(?)",
+                (guild_id, team_name),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
+    async def assign_tp(self, guild_id: int, team_name: str, user_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO team_principals (guild_id, team_name, user_id)
+                VALUES (?, ?, ?)
+                ON CONFLICT(guild_id, team_name) DO UPDATE SET user_id = excluded.user_id
+                """,
+                (guild_id, team_name, user_id),
+            )
+            await db.commit()
+
+    async def remove_tp_by_user(self, guild_id: int, user_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "DELETE FROM team_principals WHERE guild_id = ? AND user_id = ?",
+                (guild_id, user_id),
+            )
+            await db.commit()
+
+    # ---------------- Team membership (money economy) ----------------
+
+    async def get_member_team(self, guild_id: int, user_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT team_name FROM team_members WHERE guild_id = ? AND user_id = ?",
+                (guild_id, user_id),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
+    async def assign_member_team(self, guild_id: int, user_id: int, team_name: str):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO team_members (guild_id, user_id, team_name)
+                VALUES (?, ?, ?)
+                ON CONFLICT(guild_id, user_id)
+                DO UPDATE SET team_name = excluded.team_name
+                """,
+                (guild_id, user_id, team_name),
+            )
+            await db.commit()
+
+    async def remove_member_team(self, guild_id: int, user_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "DELETE FROM team_members WHERE guild_id = ? AND user_id = ?",
+                (guild_id, user_id),
+            )
+            await db.commit()
+
+    # ---------------- Driver profiles ----------------
+
+    async def get_driver(self, guild_id: int, user_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM drivers WHERE guild_id = ? AND user_id = ?",
+                (guild_id, user_id),
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def find_driver_by_name(self, guild_id: int, name: str):
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM drivers WHERE guild_id = ? AND LOWER(driver_name) = LOWER(?)",
+                (guild_id, name),
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def delete_driver(self, guild_id: int, user_id: int):
+        """Permanently removes a driver's profile, season stats, and lineup assignments."""
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute("DELETE FROM drivers WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
+            await db.execute(
+                "DELETE FROM driver_season_stats WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+            )
+            await db.execute(
+                "DELETE FROM division_lineups WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+            )
+            await db.commit()
+
+    async def upsert_driver(self, guild_id: int, user_id: int, **fields):
+        existing = await self.get_driver(guild_id, user_id) or {}
+        driver_name = fields.get("driver_name", existing.get("driver_name"))
+        number = fields.get("number", existing.get("number"))
+        worth = fields.get("worth", existing.get("worth", 0))
+        comment = fields.get("comment", existing.get("comment"))
+        best_wdc_finish = fields.get("best_wdc_finish", existing.get("best_wdc_finish"))
+        best_wdc_season = fields.get("best_wdc_season", existing.get("best_wdc_season"))
+        best_wdc_division = fields.get("best_wdc_division", existing.get("best_wdc_division"))
+
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO drivers (guild_id, user_id, driver_name, number, worth, comment,
+                                     best_wdc_finish, best_wdc_season, best_wdc_division)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id)
+                DO UPDATE SET
+                    driver_name = excluded.driver_name,
+                    number = excluded.number,
+                    worth = excluded.worth,
+                    comment = excluded.comment,
+                    best_wdc_finish = excluded.best_wdc_finish,
+                    best_wdc_season = excluded.best_wdc_season,
+                    best_wdc_division = excluded.best_wdc_division
+                """,
+                (guild_id, user_id, driver_name, number, worth, comment,
+                 best_wdc_finish, best_wdc_season, best_wdc_division),
+            )
+            await db.commit()
+
+    async def change_driver_worth(self, guild_id: int, user_id: int, delta: int) -> int:
+        existing = await self.get_driver(guild_id, user_id)
+        current = existing["worth"] if existing else 0
+        new_value = current + delta
+        await self.upsert_driver(guild_id, user_id, worth=new_value)
+        return new_value
+
+    async def set_driver_worth(self, guild_id: int, user_id: int, amount: int) -> int:
+        await self.upsert_driver(guild_id, user_id, worth=amount)
+        return amount
+
+    async def set_driver_best_wdc_finish(self, guild_id: int, user_id: int, position: int):
+        await self.upsert_driver(guild_id, user_id, best_wdc_finish=position)
+
+    async def record_driver_wdc_finish(
+        self, guild_id: int, user_id: int, season: int, division: int, position: int
+    ) -> tuple:
+        """Records a season+division championship finish. The all-time best (lowest position)
+        is what the profile shows, along with the season and division it happened in.
+        Re-entering the current best's season+division overwrites it (so mistakes can be corrected).
+        Returns (current_best_position, best_season, best_division, is_new_best)."""
+        driver = await self.get_driver(guild_id, user_id) or {}
+        current = driver.get("best_wdc_finish")
+        same_race = driver.get("best_wdc_season") == season and driver.get("best_wdc_division") == division
+        is_new_best = current is None or position < current or same_race
+        if is_new_best:
+            await self.upsert_driver(
+                guild_id, user_id,
+                best_wdc_finish=position, best_wdc_season=season, best_wdc_division=division,
+            )
+            return position, season, division, True
+        return current, driver.get("best_wdc_season"), driver.get("best_wdc_division"), False
+
+    # ---------------- Division lineups ----------------
+
+    async def assign_division_team(
+        self, guild_id: int, user_id: int, division: int, team_name: str, role: str = "driver"
+    ):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO division_lineups (guild_id, user_id, division, team_name, role)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id, division)
+                DO UPDATE SET team_name = excluded.team_name, role = excluded.role
+                """,
+                (guild_id, user_id, division, team_name, role),
+            )
+            await db.commit()
+
+    async def get_division_team(self, guild_id: int, user_id: int, division: int):
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT team_name FROM division_lineups WHERE guild_id = ? AND user_id = ? AND division = ?",
+                (guild_id, user_id, division),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
+    async def get_division_assignment(self, guild_id: int, user_id: int, division: int):
+        """Returns {'team_name', 'role'} or None."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT team_name, role FROM division_lineups WHERE guild_id = ? AND user_id = ? AND division = ?",
+                (guild_id, user_id, division),
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def get_division_lineup(self, guild_id: int, division: int):
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT dl.user_id, dl.team_name, dl.role, d.driver_name, d.number
+                FROM division_lineups dl
+                LEFT JOIN drivers d ON d.guild_id = dl.guild_id AND d.user_id = dl.user_id
+                WHERE dl.guild_id = ? AND dl.division = ?
+                """,
+                (guild_id, division),
+            )
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+    async def get_team_roster(self, guild_id: int, division: int, team_name: str):
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT dl.user_id, dl.role, d.driver_name, d.number
+                FROM division_lineups dl
+                LEFT JOIN drivers d ON d.guild_id = dl.guild_id AND d.user_id = dl.user_id
+                WHERE dl.guild_id = ? AND dl.division = ? AND LOWER(dl.team_name) = LOWER(?)
+                """,
+                (guild_id, division, team_name),
+            )
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+    # ---------------- Seasons ----------------
+
+    async def ensure_guild_initialized(self, guild_id: int) -> int:
+        """Makes sure a guild has settings + season registry, defaulting to Season 2. Returns active season."""
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT active_season FROM guild_settings WHERE guild_id = ?", (guild_id,)
+            )
+            row = await cursor.fetchone()
+            if row:
+                return row[0]
+            await db.execute(
+                "INSERT INTO guild_settings (guild_id, active_season) VALUES (?, 2)", (guild_id,)
+            )
+            await db.execute("INSERT OR IGNORE INTO seasons (guild_id, season) VALUES (?, 1)", (guild_id,))
+            await db.execute("INSERT OR IGNORE INTO seasons (guild_id, season) VALUES (?, 2)", (guild_id,))
+            await db.commit()
+            return 2
+
+    async def get_active_season(self, guild_id: int) -> int:
+        return await self.ensure_guild_initialized(guild_id)
+
+    async def set_active_season(self, guild_id: int, season: int):
+        await self.ensure_guild_initialized(guild_id)
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "UPDATE guild_settings SET active_season = ? WHERE guild_id = ?", (season, guild_id)
+            )
+            await db.execute(
+                "INSERT OR IGNORE INTO seasons (guild_id, season) VALUES (?, ?)", (guild_id, season)
+            )
+            await db.commit()
+
+    async def get_season_bounds(self, guild_id: int):
+        await self.ensure_guild_initialized(guild_id)
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT MIN(season), MAX(season) FROM seasons WHERE guild_id = ?", (guild_id,)
+            )
+            row = await cursor.fetchone()
+            return row[0], row[1]
+
+    # ---------------- Driver season stats ----------------
+
+    _STAT_DEFAULTS = {
+        "points": 0,
+        "wins": 0,
+        "podiums": 0,
+        "poles": 0,
+        "race_starts": 0,
+        "penalty_points": 0,
+        "qualifying_bans_active": 0,
+        "qualifying_bans_suspended": 0,
+        "race_bans_active": 0,
+        "race_bans_suspended": 0,
+        "d1_champion": 0,
+        "d2_champion": 0,
+        "d1_champion_team": None,
+        "d2_champion_team": None,
+    }
+
+    async def get_driver_season_stats(self, guild_id: int, user_id: int, season: int) -> dict:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM driver_season_stats WHERE guild_id = ? AND user_id = ? AND season = ?",
+                (guild_id, user_id, season),
+            )
+            row = await cursor.fetchone()
+            if row:
+                return dict(row)
+            return dict(self._STAT_DEFAULTS)
+
+    async def _upsert_driver_stats(self, guild_id: int, user_id: int, season: int, **fields):
+        existing = await self.get_driver_season_stats(guild_id, user_id, season)
+        merged = {**existing, **fields}
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO driver_season_stats
+                    (guild_id, user_id, season, points, wins, podiums, poles, race_starts,
+                     penalty_points, qualifying_bans_active, qualifying_bans_suspended,
+                     race_bans_active, race_bans_suspended, d1_champion, d2_champion,
+                     d1_champion_team, d2_champion_team)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id, season) DO UPDATE SET
+                    points = excluded.points,
+                    wins = excluded.wins,
+                    podiums = excluded.podiums,
+                    poles = excluded.poles,
+                    race_starts = excluded.race_starts,
+                    penalty_points = excluded.penalty_points,
+                    qualifying_bans_active = excluded.qualifying_bans_active,
+                    qualifying_bans_suspended = excluded.qualifying_bans_suspended,
+                    race_bans_active = excluded.race_bans_active,
+                    race_bans_suspended = excluded.race_bans_suspended,
+                    d1_champion = excluded.d1_champion,
+                    d2_champion = excluded.d2_champion,
+                    d1_champion_team = excluded.d1_champion_team,
+                    d2_champion_team = excluded.d2_champion_team
+                """,
+                (
+                    guild_id, user_id, season,
+                    merged["points"], merged["wins"], merged["podiums"], merged["poles"], merged["race_starts"],
+                    merged["penalty_points"], merged["qualifying_bans_active"],
+                    merged["qualifying_bans_suspended"], merged["race_bans_active"],
+                    merged["race_bans_suspended"],
+                    merged["d1_champion"], merged["d2_champion"],
+                    merged["d1_champion_team"], merged["d2_champion_team"],
+                ),
+            )
+            await db.commit()
+
+    async def bump_driver_stat(self, guild_id: int, user_id: int, season: int, field: str, delta):
+        """Generic +/- counter for a season stat field, floored at 0 (supports decimals for points)."""
+        stats = await self.get_driver_season_stats(guild_id, user_id, season)
+        new_val = max(0, round(stats[field] + delta, 2))
+        await self._upsert_driver_stats(guild_id, user_id, season, **{field: new_val})
+        return new_val
+
+    async def bump_driver_ban(
+        self, guild_id: int, user_id: int, season: int, ban_type: str, status: str, delta: int
+    ) -> int:
+        """ban_type: 'qualifying' | 'race'; status: 'active' | 'suspended'."""
+        field = f"{ban_type}_bans_{status}"
+        return await self.bump_driver_stat(guild_id, user_id, season, field, delta)
+
+    async def set_driver_champion(
+        self, guild_id: int, user_id: int, season: int, division: int, team_name: str = None
+    ):
+        flag_field = "d1_champion" if division == 1 else "d2_champion"
+        team_field = "d1_champion_team" if division == 1 else "d2_champion_team"
+        fields = {flag_field: 1}
+        if team_name:
+            fields[team_field] = team_name
+        await self._upsert_driver_stats(guild_id, user_id, season, **fields)
+
+    async def get_driver_career_totals(self, guild_id: int, user_id: int) -> dict:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                """
+                SELECT COALESCE(SUM(points),0), COALESCE(SUM(wins),0), COALESCE(SUM(podiums),0),
+                       COALESCE(SUM(poles),0), COALESCE(SUM(race_starts),0),
+                       COALESCE(SUM(d1_champion),0), COALESCE(SUM(d2_champion),0)
+                FROM driver_season_stats WHERE guild_id = ? AND user_id = ?
+                """,
+                (guild_id, user_id),
+            )
+            row = await cursor.fetchone()
+            return {
+                "points": row[0],
+                "wins": row[1],
+                "podiums": row[2],
+                "poles": row[3],
+                "race_starts": row[4],
+                "championships": row[5] + row[6],
+            }
+
+    # ---------------- Team championships & records ----------------
+
+    async def add_team_championship(self, guild_id: int, team_name: str, division: int, season: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO team_champions (guild_id, team_name, division, season) VALUES (?, ?, ?, ?)",
+                (guild_id, team_name, division, season),
+            )
+            await db.commit()
+
+    async def get_team_championship_count(self, guild_id: int, team_name: str, division: int = None) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            if division is None:
+                cursor = await db.execute(
+                    "SELECT COUNT(*) FROM team_champions WHERE guild_id = ? AND LOWER(team_name) = LOWER(?)",
+                    (guild_id, team_name),
+                )
+            else:
+                cursor = await db.execute(
+                    "SELECT COUNT(*) FROM team_champions WHERE guild_id = ? AND LOWER(team_name) = LOWER(?) AND division = ?",
+                    (guild_id, team_name, division),
+                )
+            row = await cursor.fetchone()
+            return row[0]
+
+    async def get_team_wdc_count(self, guild_id: int, team_name: str, division: int) -> int:
+        flag_field = "d1_champion" if division == 1 else "d2_champion"
+        team_field = "d1_champion_team" if division == 1 else "d2_champion_team"
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                f"SELECT COUNT(*) FROM driver_season_stats "
+                f"WHERE guild_id = ? AND {flag_field} = 1 AND LOWER({team_field}) = LOWER(?)",
+                (guild_id, team_name),
+            )
+            row = await cursor.fetchone()
+            return row[0]
+
+    async def set_team_best_wcc_finish(self, guild_id: int, team_name: str, division: int, position: int):
+        await self.record_team_wcc_finish(guild_id, team_name, division, None, position)
+
+    async def record_team_wcc_finish(
+        self, guild_id: int, team_name: str, division: int, season, position: int
+    ) -> tuple:
+        """Records a season+division constructors' finish. Keeps the best (lowest) position
+        together with the season it happened in; re-entering the same season corrects it.
+        Returns (best_position, best_season, is_new_best)."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT best_wcc_finish, best_wcc_season FROM team_records "
+                "WHERE guild_id = ? AND LOWER(team_name) = LOWER(?) AND division = ?",
+                (guild_id, team_name, division),
+            )
+            row = await cursor.fetchone()
+            current = row["best_wcc_finish"] if row else None
+            current_season = row["best_wcc_season"] if row else None
+            same_season = current_season == season
+            is_new_best = current is None or position < current or same_season
+            if is_new_best:
+                await db.execute(
+                    """
+                    INSERT INTO team_records (guild_id, team_name, division, best_wcc_finish, best_wcc_season)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(guild_id, team_name, division)
+                    DO UPDATE SET best_wcc_finish = excluded.best_wcc_finish,
+                                  best_wcc_season = excluded.best_wcc_season
+                    """,
+                    (guild_id, team_name, division, position, season),
+                )
+                await db.commit()
+                return position, season, True
+            return current, current_season, False
+
+    async def get_team_best_wcc_finish(self, guild_id: int, team_name: str, division: int):
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT best_wcc_finish FROM team_records WHERE guild_id = ? AND LOWER(team_name) = LOWER(?) AND division = ?",
+                (guild_id, team_name, division),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
+    async def get_team_best_wcc_record(self, guild_id: int, team_name: str, division: int):
+        """Returns (position, season) of the team's best WCC finish."""
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT best_wcc_finish, best_wcc_season FROM team_records "
+                "WHERE guild_id = ? AND LOWER(team_name) = LOWER(?) AND division = ?",
+                (guild_id, team_name, division),
+            )
+            row = await cursor.fetchone()
+            return (row[0], row[1]) if row else (None, None)
+
+    # ---------------- Economy settings ----------------
+
+    async def get_economy_settings(self, guild_id: int) -> dict:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT bets_channel_id FROM economy_settings WHERE guild_id = ?", (guild_id,)
+            )
+            row = await cursor.fetchone()
+            return {"bets_channel_id": row[0] if row else None}
+
+    async def set_bets_channel(self, guild_id: int, channel_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO economy_settings (guild_id, bets_channel_id) VALUES (?, ?)
+                ON CONFLICT(guild_id) DO UPDATE SET bets_channel_id = excluded.bets_channel_id
+                """,
+                (guild_id, channel_id),
+            )
+            await db.commit()
+
+    async def change_driver_cash(self, guild_id: int, user_id: int, delta: int, allow_negative: bool = False):
+        """A driver's bettable cash is their personal worth. Returns the new balance,
+        or None when the change would go negative and allow_negative is False."""
+        driver = await self.get_driver(guild_id, user_id)
+        current = (driver or {}).get("worth") or 0
+        new_value = current + delta
+        if not allow_negative and new_value < 0:
+            return None
+        await self.upsert_driver(guild_id, user_id, worth=new_value)
+        return new_value
+
+    # ---------------- Betting events ----------------
+
+    async def create_event(
+        self, guild_id: int, name: str, division: int, channel_id: int,
+        rates: dict, entry_ids: list
+    ) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO events (guild_id, name, division, channel_id,
+                                    rate_exact, rate_win, rate_podium, rate_top10, rate_dnf)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    guild_id, name, division, channel_id,
+                    rates["exact"], rates["win"], rates["podium"], rates["top10"], rates["dnf"],
+                ),
+            )
+            event_id = cursor.lastrowid
+            for uid in entry_ids:
+                await db.execute(
+                    "INSERT OR IGNORE INTO event_entries (event_id, user_id) VALUES (?, ?)",
+                    (event_id, uid),
+                )
+            await db.commit()
+            return event_id
+
+    async def get_event(self, guild_id: int, event_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM events WHERE guild_id = ? AND id = ?", (guild_id, event_id)
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def list_events(self, guild_id: int, statuses) -> list:
+        placeholders = ", ".join("?" for _ in statuses)
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                f"SELECT * FROM events WHERE guild_id = ? AND status IN ({placeholders}) "
+                f"ORDER BY id DESC LIMIT 25",
+                (guild_id, *statuses),
+            )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def set_event_message(self, event_id: int, channel_id: int, message_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "UPDATE events SET channel_id = ?, message_id = ? WHERE id = ?",
+                (channel_id, message_id, event_id),
+            )
+            await db.commit()
+
+    async def set_event_status_if(self, event_id: int, from_statuses, to_status: str) -> bool:
+        placeholders = ", ".join("?" for _ in from_statuses)
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                f"UPDATE events SET status = ? WHERE id = ? AND status IN ({placeholders})",
+                (to_status, event_id, *from_statuses),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
+
+    async def set_event_odds(self, event_id: int, user_id: int, market: str, rate: float):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO event_odds (event_id, user_id, market, rate) VALUES (?, ?, ?, ?)
+                ON CONFLICT(event_id, user_id, market) DO UPDATE SET rate = excluded.rate
+                """,
+                (event_id, user_id, market, rate),
+            )
+            await db.commit()
+
+    async def get_event_odds(self, event_id: int) -> dict:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT user_id, market, rate FROM event_odds WHERE event_id = ?", (event_id,)
+            )
+            return {(r[0], r[1]): r[2] for r in await cursor.fetchall()}
+
+    async def get_event_entries(self, event_id: int) -> list:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT ee.user_id, d.driver_name
+                FROM event_entries ee
+                LEFT JOIN drivers d ON d.guild_id = (SELECT guild_id FROM events WHERE id = ?)
+                                    AND d.user_id = ee.user_id
+                WHERE ee.event_id = ?
+                ORDER BY d.driver_name COLLATE NOCASE
+                """,
+                (event_id, event_id),
+            )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def set_event_result(self, event_id: int, user_id: int, position, dnf: bool):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO event_results (event_id, user_id, position, dnf) VALUES (?, ?, ?, ?)
+                ON CONFLICT(event_id, user_id)
+                DO UPDATE SET position = excluded.position, dnf = excluded.dnf
+                """,
+                (event_id, user_id, position, 1 if dnf else 0),
+            )
+            await db.commit()
+
+    async def get_event_results(self, event_id: int) -> dict:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT user_id, position, dnf FROM event_results WHERE event_id = ?", (event_id,)
+            )
+            return {r[0]: {"position": r[1], "dnf": bool(r[2])} for r in await cursor.fetchall()}
+
+    # ---------------- Bets ----------------
+
+    async def create_bet(
+        self, guild_id: int, event_id: int, bettor_id: int, driver_id: int,
+        market: str, position, stake: int, rate: float
+    ) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO bets (guild_id, event_id, bettor_id, driver_id, market, position, stake, rate)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (guild_id, event_id, bettor_id, driver_id, market, position, stake, rate),
+            )
+            await db.commit()
+            return cursor.lastrowid
+
+    async def get_bet(self, guild_id: int, bet_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM bets WHERE guild_id = ? AND id = ?", (guild_id, bet_id)
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def get_bet_by_message(self, message_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM bets WHERE message_id = ?", (message_id,)
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def set_bet_message(self, bet_id: int, channel_id: int, message_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "UPDATE bets SET channel_id = ?, message_id = ? WHERE id = ?",
+                (channel_id, message_id, bet_id),
+            )
+            await db.commit()
+
+    async def set_bet_status(self, bet_id: int, status: str):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute("UPDATE bets SET status = ? WHERE id = ?", (status, bet_id))
+            await db.commit()
+
+    async def set_bet_status_if(self, bet_id: int, from_status, to_status: str, payout: int = 0) -> bool:
+        if isinstance(from_status, str):
+            from_status = (from_status,)
+        placeholders = ", ".join("?" for _ in from_status)
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                f"UPDATE bets SET status = ?, payout = ? WHERE id = ? AND status IN ({placeholders})",
+                (to_status, payout, bet_id, *from_status),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
+
+    async def list_event_bets(self, event_id: int, statuses) -> list:
+        placeholders = ", ".join("?" for _ in statuses)
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                f"SELECT * FROM bets WHERE event_id = ? AND status IN ({placeholders}) ORDER BY id",
+                (event_id, *statuses),
+            )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def list_user_bets(self, guild_id: int, user_id: int, limit: int = 15) -> list:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM bets WHERE guild_id = ? AND bettor_id = ? ORDER BY id DESC LIMIT ?",
+                (guild_id, user_id, limit),
+            )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def count_active_user_bets(self, event_id: int, user_id: int) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT COUNT(*) FROM bets WHERE event_id = ? AND bettor_id = ? "
+                "AND status IN ('pending', 'accepted')",
+                (event_id, user_id),
+            )
+            row = await cursor.fetchone()
+            return row[0]
+
+    # ---------------- AI Q&A ----------------
+
+    async def get_ai_config(self):
+        """Returns ([(guild_id, channel_id)...] info channels, [(guild_id, channel_id)...] answer channels)."""
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute("SELECT guild_id, channel_id FROM ai_info_channels")
+            info = await cursor.fetchall()
+            cursor = await db.execute(
+                "SELECT guild_id, answer_channel_id FROM ai_settings WHERE answer_channel_id IS NOT NULL"
+            )
+            answers = await cursor.fetchall()
+            return info, answers
+
+    async def set_answer_channel(self, guild_id: int, channel_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO ai_settings (guild_id, answer_channel_id) VALUES (?, ?)
+                ON CONFLICT(guild_id) DO UPDATE SET answer_channel_id = excluded.answer_channel_id
+                """,
+                (guild_id, channel_id),
+            )
+            await db.commit()
+
+    async def add_info_channel(self, guild_id: int, channel_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO ai_info_channels (guild_id, channel_id) VALUES (?, ?)",
+                (guild_id, channel_id),
+            )
+            await db.commit()
+
+    async def remove_info_channel(self, guild_id: int, channel_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "DELETE FROM ai_info_channels WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id)
+            )
+            await db.execute(
+                "DELETE FROM ai_knowledge WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id)
+            )
+            await db.commit()
+
+    async def upsert_knowledge(
+        self, guild_id: int, channel_id: int, message_id: int, author: str, created_at: str, content: str
+    ):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO ai_knowledge (guild_id, channel_id, message_id, author, created_at, content)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, message_id) DO UPDATE SET
+                    channel_id = excluded.channel_id,
+                    author = excluded.author,
+                    content = excluded.content
+                """,
+                (guild_id, channel_id, message_id, author, created_at, content),
+            )
+            await db.commit()
+
+    async def delete_knowledge(self, guild_id: int, message_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "DELETE FROM ai_knowledge WHERE guild_id = ? AND message_id = ?", (guild_id, message_id)
+            )
+            await db.commit()
+
+    async def clear_channel_knowledge(self, guild_id: int, channel_id: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "DELETE FROM ai_knowledge WHERE guild_id = ? AND channel_id = ?", (guild_id, channel_id)
+            )
+            await db.commit()
+
+    async def get_knowledge(self, guild_id: int, limit: int = 1500):
+        """Remembered messages from the info channels, NEWEST first."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT channel_id, author, created_at, content FROM ai_knowledge "
+                "WHERE guild_id = ? ORDER BY created_at DESC, message_id DESC LIMIT ?",
+                (guild_id, limit),
+            )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def count_knowledge_by_channel(self, guild_id: int) -> dict:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT channel_id, COUNT(*) FROM ai_knowledge WHERE guild_id = ? GROUP BY channel_id",
+                (guild_id,),
+            )
+            return {row[0]: row[1] for row in await cursor.fetchall()}
