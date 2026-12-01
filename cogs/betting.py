@@ -454,6 +454,34 @@ class Betting(commands.Cog):
             f"\U0001F4B0 Set **{driver['driver_name']}**'s cash to **{money(amount)}**."
         )
 
+    @app_commands.command(name="events", description="List recent betting events.")
+    async def events(self, interaction: discord.Interaction):
+        rows = await self.db.list_events(interaction.guild_id, ("open", "closed", "settled"))
+        if not rows:
+            await interaction.response.send_message("No events yet. A mod can create one with `/createevent`.")
+            return
+        icon = {"open": "\U0001F7E2", "closed": "\U0001F512", "settled": "\U0001F3C1"}
+        lines = [
+            f"{icon.get(e['status'], '')} **#{e['id']} {e['name']}** \u2014 Division {e['division']} \u2014 {e['status']}"
+            for e in rows[:15]
+        ]
+        await interaction.response.send_message("\n".join(lines))
+
+    @app_commands.command(
+        name="viewevent",
+        description="Show an event's live betting window here (updates automatically as bets come in).",
+    )
+    @app_commands.describe(event="Event")
+    async def viewevent(self, interaction: discord.Interaction, event: int):
+        ev = await self.db.get_event(interaction.guild_id, event)
+        if not ev:
+            await interaction.response.send_message("I can't find that event. Check the number with `/events`.", ephemeral=True)
+            return
+        await interaction.response.send_message(embed=await self.build_event_embed(interaction.guild, ev))
+        if ev["status"] in ("open", "closed"):
+            message = await interaction.original_response()
+            await self.db.set_event_message(ev["id"], message.channel.id, message.id)
+
     @app_commands.command(name="economysetup", description="[Mod] Choose the channel where bets are posted for review.")
     @app_commands.describe(channel="Channel for bet review messages")
     @mod_only()
@@ -666,6 +694,7 @@ class Betting(commands.Cog):
     @closebets.autocomplete("event")
     @settleevent.autocomplete("event")
     @cancelevent.autocomplete("event")
+    @viewevent.autocomplete("event")
     async def mod_event_ac(self, interaction: discord.Interaction, current: str):
         return await self._event_choices(interaction, current, ("open", "closed"))
 
@@ -676,6 +705,8 @@ class Betting(commands.Cog):
 
     # ---------------- Errors ----------------
 
+    @events.error
+    @viewevent.error
     @addcash.error
     @removecash.error
     @setcash.error
