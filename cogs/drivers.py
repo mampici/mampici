@@ -10,9 +10,34 @@ def format_money(amount: int) -> str:
     return f"${amount:,}"
 
 
+class DivisionButton(discord.ui.Button):
+    def __init__(self, parent_view: "ProfileNavView", target_division: int):
+        style = (
+            discord.ButtonStyle.success
+            if target_division == parent_view.division
+            else discord.ButtonStyle.secondary
+        )
+        super().__init__(label=f"Division {target_division}", style=style, row=0)
+        self.parent_view = parent_view
+        self.target_division = target_division
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id != self.parent_view.viewer_id:
+            await interaction.response.send_message(
+                "Only the person who ran this command can navigate divisions.", ephemeral=True
+            )
+            return
+        self.parent_view.division = self.target_division
+        embed = await self.parent_view.cog.build_driver_embed(
+            interaction.guild, self.parent_view.driver, self.parent_view.season, self.target_division
+        )
+        self.parent_view.refresh_buttons()
+        await interaction.response.edit_message(embed=embed, view=self.parent_view)
+
+
 class SeasonButton(discord.ui.Button):
-    def __init__(self, parent_view: "SeasonNavView", target_season: int, label: str):
-        super().__init__(label=label, style=discord.ButtonStyle.primary)
+    def __init__(self, parent_view: "ProfileNavView", target_season: int, label: str):
+        super().__init__(label=label, style=discord.ButtonStyle.primary, row=1)
         self.parent_view = parent_view
         self.target_season = target_season
 
@@ -24,25 +49,28 @@ class SeasonButton(discord.ui.Button):
             return
         self.parent_view.season = self.target_season
         embed = await self.parent_view.cog.build_driver_embed(
-            interaction.guild, self.parent_view.driver, self.target_season
+            interaction.guild, self.parent_view.driver, self.target_season, self.parent_view.division
         )
         self.parent_view.refresh_buttons()
         await interaction.response.edit_message(embed=embed, view=self.parent_view)
 
 
-class SeasonNavView(discord.ui.View):
-    def __init__(self, cog, driver, viewer_id, season, min_season, max_season):
+class ProfileNavView(discord.ui.View):
+    def __init__(self, cog, driver, viewer_id, season, division, min_season, max_season):
         super().__init__(timeout=120)
         self.cog = cog
         self.driver = driver
         self.viewer_id = viewer_id
         self.season = season
+        self.division = division
         self.min_season = min_season
         self.max_season = max_season
         self.refresh_buttons()
 
     def refresh_buttons(self):
         self.clear_items()
+        for div in (1, 2, 3):
+            self.add_item(DivisionButton(self, div))
         if self.season > self.min_season:
             self.add_item(SeasonButton(self, self.season - 1, "◀ Previous Season"))
         if self.season < self.max_season:
@@ -57,7 +85,9 @@ class Drivers(commands.Cog):
     def db(self):
         return self.bot.db
 
-    async def build_driver_embed(self, guild: discord.Guild, driver: dict, season: int) -> discord.Embed:
+    async def build_driver_embed(
+        self, guild: discord.Guild, driver: dict, season: int, division: int = 1
+    ) -> discord.Embed:
         member = guild.get_member(driver["user_id"]) if guild else None
         assignments = {}
         for div in (1, 2, 3):
@@ -79,6 +109,7 @@ class Drivers(commands.Cog):
                     worth_lines.append(f"D{div}: {format_money(team_row['balance'])}")
 
         stats = await self.db.get_driver_season_stats(guild.id, driver["user_id"], season)
+        div_stats = await self.db.get_driver_division_stats(guild.id, driver["user_id"], season, division)
         career = await self.db.get_driver_career_totals(guild.id, driver["user_id"])
 
         embed = discord.Embed(title=f"🏎️ {driver['driver_name']}", color=discord.Color.blue())
@@ -92,12 +123,12 @@ class Drivers(commands.Cog):
             name="🔢 Number", value=f"#{driver['number']}" if driver["number"] else "N/A", inline=True
         )
 
-        embed.add_field(name="🏆 Points", value=fmt_num(stats["points"]), inline=True)
-        embed.add_field(name="🥇 Wins", value=str(stats["wins"]), inline=True)
-        embed.add_field(name="🥉 Podiums", value=str(stats["podiums"]), inline=True)
+        embed.add_field(name="🏆 Points", value=fmt_num(div_stats["points"]), inline=True)
+        embed.add_field(name="🥇 Wins", value=str(div_stats["wins"]), inline=True)
+        embed.add_field(name="🥉 Podiums", value=str(div_stats["podiums"]), inline=True)
 
-        embed.add_field(name="🎯 Poles", value=str(stats["poles"]), inline=True)
-        embed.add_field(name="🚦 Race Starts", value=str(stats["race_starts"]), inline=True)
+        embed.add_field(name="🎯 Poles", value=str(div_stats["poles"]), inline=True)
+        embed.add_field(name="🚦 Race Starts", value=str(div_stats["race_starts"]), inline=True)
         embed.add_field(
             name="📊 Best WDC Finish",
             value=(
@@ -134,7 +165,7 @@ class Drivers(commands.Cog):
         if driver.get("comment"):
             embed.add_field(name="💬 Comment", value=driver["comment"], inline=False)
 
-        footer = f"Season {season}"
+        footer = f"Season {season} • Division {division}"
         if member:
             footer = f"Discord: {member.display_name} • {footer}"
         embed.set_footer(text=footer)
@@ -154,8 +185,8 @@ class Drivers(commands.Cog):
 
         season = await self.db.get_active_season(interaction.guild_id)
         min_season, max_season = await self.db.get_season_bounds(interaction.guild_id)
-        embed = await self.build_driver_embed(interaction.guild, driver, season)
-        view = SeasonNavView(self, driver, interaction.user.id, season, min_season, max_season)
+        embed = await self.build_driver_embed(interaction.guild, driver, season, division=1)
+        view = ProfileNavView(self, driver, interaction.user.id, season, 1, min_season, max_season)
         await interaction.response.send_message(embed=embed, view=view)
 
     @app_commands.command(name="setdriver", description="[Mod] Create or update a member's driver profile.")

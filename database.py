@@ -695,6 +695,18 @@ class Database:
                 return dict(row)
             return dict(self._STAT_DEFAULTS)
 
+    async def get_driver_division_stats(self, guild_id: int, user_id: int, season: int, division: int) -> dict:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM driver_division_stats WHERE guild_id = ? AND user_id = ? AND season = ? AND division = ?",
+                (guild_id, user_id, season, division),
+            )
+            row = await cursor.fetchone()
+            if row:
+                return dict(row)
+            return {"points": 0, "wins": 0, "podiums": 0, "poles": 0, "race_starts": 0}
+
     async def _upsert_driver_stats(self, guild_id: int, user_id: int, season: int, **fields):
         existing = await self.get_driver_season_stats(guild_id, user_id, season)
         merged = {**existing, **fields}
