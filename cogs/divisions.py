@@ -276,7 +276,7 @@ class Divisions(commands.Cog):
         career_points_sum = 0
         lines = []
         for r in roster:
-            stats = await self.db.get_driver_season_stats(interaction.guild_id, r["user_id"], season)
+            stats = await self.db.get_driver_division_stats(interaction.guild_id, r["user_id"], season, div)
             career = await self.db.get_driver_career_totals(interaction.guild_id, r["user_id"])
             total_points += stats["points"]
             total_wins += stats["wins"]
@@ -303,7 +303,7 @@ class Divisions(commands.Cog):
         embed.add_field(
             name="📊 Best WCC Finish",
             value=(
-                f"P{{best_wcc}} (Season {{best_wcc_season}})" if best_wcc_season else f"P{{best_wcc}}"
+                f"P{best_wcc} (Season {best_wcc_season})" if best_wcc_season else f"P{best_wcc}"
             )
             if best_wcc
             else "N/A",
