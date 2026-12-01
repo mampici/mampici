@@ -400,6 +400,60 @@ class Betting(commands.Cog):
 
     # ---------------- Mod commands ----------------
 
+    async def _cash_target(self, interaction, member):
+        driver = await self.db.get_driver(interaction.guild_id, member.id)
+        if not driver or not driver.get("driver_name"):
+            await interaction.response.send_message(
+                f"{member.mention} doesn't have a driver profile yet. Set one first with `/setdriver`.",
+                ephemeral=True,
+            )
+            return None
+        return driver
+
+    @app_commands.command(name="addcash", description="[Mod] Give a driver betting cash.")
+    @app_commands.describe(member="Driver", amount="Cash to give")
+    @mod_only()
+    async def addcash(self, interaction: discord.Interaction, member: discord.Member, amount: app_commands.Range[int, 1]):
+        driver = await self._cash_target(interaction, member)
+        if not driver:
+            return
+        new_cash = await self.db.change_driver_cash(interaction.guild_id, member.id, amount, allow_negative=True)
+        await interaction.response.send_message(
+            f"\U0001F4B0 Gave **{money(amount)}** to **{driver['driver_name']}**. "
+            f"New cash: **{money(new_cash)}**"
+        )
+
+    @app_commands.command(name="removecash", description="[Mod] Take betting cash from a driver.")
+    @app_commands.describe(member="Driver", amount="Cash to take")
+    @mod_only()
+    async def removecash(self, interaction: discord.Interaction, member: discord.Member, amount: app_commands.Range[int, 1]):
+        driver = await self._cash_target(interaction, member)
+        if not driver:
+            return
+        new_cash = await self.db.change_driver_cash(interaction.guild_id, member.id, -amount)
+        if new_cash is None:
+            await interaction.response.send_message(
+                f"**{driver['driver_name']}** only has **{money(driver.get('cash') or 0)}**.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"\U0001F4B8 Removed **{money(amount)}** from **{driver['driver_name']}**. "
+            f"New cash: **{money(new_cash)}**"
+        )
+
+    @app_commands.command(name="setcash", description="[Mod] Set a driver's betting cash to an exact amount.")
+    @app_commands.describe(member="Driver", amount="Exact cash to set")
+    @mod_only()
+    async def setcash(self, interaction: discord.Interaction, member: discord.Member, amount: app_commands.Range[int, 0]):
+        driver = await self._cash_target(interaction, member)
+        if not driver:
+            return
+        await self.db.set_driver_cash(interaction.guild_id, member.id, amount)
+        await interaction.response.send_message(
+            f"\U0001F4B0 Set **{driver['driver_name']}**'s cash to **{money(amount)}**."
+        )
+
     @app_commands.command(name="economysetup", description="[Mod] Choose the channel where bets are posted for review.")
     @app_commands.describe(channel="Channel for bet review messages")
     @mod_only()
@@ -622,6 +676,9 @@ class Betting(commands.Cog):
 
     # ---------------- Errors ----------------
 
+    @addcash.error
+    @removecash.error
+    @setcash.error
     @economysetup.error
     @createevent.error
     @setodds.error

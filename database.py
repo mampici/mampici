@@ -58,6 +58,7 @@ class Database:
                     driver_name TEXT,
                     number TEXT,
                     worth INTEGER NOT NULL DEFAULT 0,
+                    cash INTEGER NOT NULL DEFAULT 0,
                     comment TEXT,
                     best_wdc_finish INTEGER,
                     PRIMARY KEY (guild_id, user_id)
@@ -255,6 +256,7 @@ class Database:
                 db, "drivers",
                 {
                     "worth": "INTEGER NOT NULL DEFAULT 0",
+                    "cash": "INTEGER NOT NULL DEFAULT 0",
                     "comment": "TEXT",
                     "best_wdc_finish": "INTEGER",
                     "best_wdc_season": "INTEGER",
@@ -492,6 +494,7 @@ class Database:
         driver_name = fields.get("driver_name", existing.get("driver_name"))
         number = fields.get("number", existing.get("number"))
         worth = fields.get("worth", existing.get("worth", 0))
+        cash = fields.get("cash", existing.get("cash", 0))
         comment = fields.get("comment", existing.get("comment"))
         best_wdc_finish = fields.get("best_wdc_finish", existing.get("best_wdc_finish"))
         best_wdc_season = fields.get("best_wdc_season", existing.get("best_wdc_season"))
@@ -500,20 +503,21 @@ class Database:
         async with aiosqlite.connect(self.path) as db:
             await db.execute(
                 """
-                INSERT INTO drivers (guild_id, user_id, driver_name, number, worth, comment,
+                INSERT INTO drivers (guild_id, user_id, driver_name, number, worth, cash, comment,
                                      best_wdc_finish, best_wdc_season, best_wdc_division)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id, user_id)
                 DO UPDATE SET
                     driver_name = excluded.driver_name,
                     number = excluded.number,
                     worth = excluded.worth,
+                    cash = excluded.cash,
                     comment = excluded.comment,
                     best_wdc_finish = excluded.best_wdc_finish,
                     best_wdc_season = excluded.best_wdc_season,
                     best_wdc_division = excluded.best_wdc_division
                 """,
-                (guild_id, user_id, driver_name, number, worth, comment,
+                (guild_id, user_id, driver_name, number, worth, cash, comment,
                  best_wdc_finish, best_wdc_season, best_wdc_division),
             )
             await db.commit()
@@ -891,15 +895,19 @@ class Database:
             await db.commit()
 
     async def change_driver_cash(self, guild_id: int, user_id: int, delta: int, allow_negative: bool = False):
-        """A driver's bettable cash is their personal worth. Returns the new balance,
+        """A driver's bettable cash is the drivers.cash balance. Returns the new balance,
         or None when the change would go negative and allow_negative is False."""
         driver = await self.get_driver(guild_id, user_id)
-        current = (driver or {}).get("worth") or 0
+        current = (driver or {}).get("cash") or 0
         new_value = current + delta
         if not allow_negative and new_value < 0:
             return None
-        await self.upsert_driver(guild_id, user_id, worth=new_value)
+        await self.upsert_driver(guild_id, user_id, cash=new_value)
         return new_value
+
+    async def set_driver_cash(self, guild_id: int, user_id: int, amount: int) -> int:
+        await self.upsert_driver(guild_id, user_id, cash=amount)
+        return amount
 
     # ---------------- Betting events ----------------
 
@@ -1028,8 +1036,8 @@ class Database:
         async with aiosqlite.connect(self.path) as db:
             cursor = await db.execute(
                 """
-                INSERT INTO bets (guild_id, event_id, bettor_id, driver_id, market, position, stake, rate)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO bets (guild_id, event_id, bettor_id, driver_id, market, position, stake, rate, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
                 """,
                 (guild_id, event_id, bettor_id, driver_id, market, position, stake, rate),
             )
