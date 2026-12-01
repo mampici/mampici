@@ -79,6 +79,33 @@ class Database:
             )
             await db.execute(
                 """
+                CREATE TABLE IF NOT EXISTS driver_division_stats (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    season INTEGER NOT NULL,
+                    division INTEGER NOT NULL,
+                    points REAL NOT NULL DEFAULT 0,
+                    wins INTEGER NOT NULL DEFAULT 0,
+                    podiums INTEGER NOT NULL DEFAULT 0,
+                    poles INTEGER NOT NULL DEFAULT 0,
+                    race_starts INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, user_id, season, division)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS driver_worth (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    division INTEGER NOT NULL,
+                    worth INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, user_id, division)
+                )
+                """
+            )
+            await db.execute(
+                """
                 CREATE TABLE IF NOT EXISTS guild_settings (
                     guild_id INTEGER PRIMARY KEY,
                     active_season INTEGER NOT NULL DEFAULT 2
@@ -597,6 +624,31 @@ class Database:
     async def set_driver_worth(self, guild_id: int, user_id: int, amount: int) -> int:
         await self.upsert_driver(guild_id, user_id, worth=amount)
         return amount
+
+    async def get_driver_worth(self, guild_id: int, user_id: int, division: int):
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT worth FROM driver_worth WHERE guild_id = ? AND user_id = ? AND division = ?",
+                (guild_id, user_id, division),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
+    async def set_division_worth(self, guild_id: int, user_id: int, division: int, amount: int) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO driver_worth (guild_id, user_id, division, worth) VALUES (?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id, division) DO UPDATE SET worth = excluded.worth
+                """,
+                (guild_id, user_id, division, amount),
+            )
+            await db.commit()
+        return amount
+
+    async def change_division_worth(self, guild_id: int, user_id: int, division: int, delta: int) -> int:
+        current = await self.get_driver_worth(guild_id, user_id, division) or 0
+        return await self.set_division_worth(guild_id, user_id, division, current + delta)
 
     async def set_driver_best_wdc_finish(self, guild_id: int, user_id: int, position: int):
         await self.upsert_driver(guild_id, user_id, best_wdc_finish=position)

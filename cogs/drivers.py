@@ -6,6 +6,12 @@ from permissions import mod_only
 from cogs.divisions import fmt_num, get_team_emoji
 
 
+
+DIVISION_CHOICES = [
+    app_commands.Choice(name="Division 1", value=1),
+    app_commands.Choice(name="Division 2", value=2),
+    app_commands.Choice(name="Division 3", value=3),
+]
 def format_money(amount: int) -> str:
     return f"${amount:,}"
 
@@ -168,7 +174,9 @@ class Drivers(commands.Cog):
         embed.add_field(name="🪪 Super Licence", value=lic_value, inline=True)
 
         if assignments.get(division):
-            embed.add_field(name="💰 Personal Worth", value=format_money(driver["worth"]), inline=True)
+            div_worth = await self.db.get_driver_worth(guild.id, driver["user_id"], division)
+            if div_worth is not None:
+                embed.add_field(name="💰 Personal Worth", value=format_money(div_worth), inline=True)
         embed.add_field(
             name="🏦 Team Worth",
             value="\n".join(worth_lines) if worth_lines else "No team",
@@ -282,43 +290,48 @@ class Drivers(commands.Cog):
         await interaction.response.send_message(
             f"✅ Removed {points} penalty point(s) from {member.mention} (Season {season}). Total: **{new_total}**"
         )
-
-    @app_commands.command(name="adddriverworth", description="[Mod] Add to a driver's personal worth.")
+    @app_commands.command(name="adddriverworth", description="[Mod] Add to a driver's worth in a division.")
     @app_commands.describe(
-        member="Driver to update", amount="Amount to add", reason="Optional reason (e.g. race win, sponsorship)"
+        member="Driver to update", division="Division the worth applies to",
+        amount="Amount to add", reason="Optional reason (e.g. race win, sponsorship)",
     )
+    @app_commands.choices(division=DIVISION_CHOICES)
     @mod_only()
     async def adddriverworth(
         self,
         interaction: discord.Interaction,
         member: discord.Member,
+        division: app_commands.Choice[int],
         amount: app_commands.Range[int, 1],
         reason: str = None,
     ):
-        new_worth = await self.db.change_driver_worth(interaction.guild_id, member.id, amount)
-        reason_text = f"\n📝 *{reason}*" if reason else ""
+        new_worth = await self.db.change_division_worth(interaction.guild_id, member.id, division.value, amount)
+        reason_text = f"\n\U0001F4DD *{reason}*" if reason else ""
         await interaction.response.send_message(
-            f"💵 Added **{format_money(amount)}** to {member.mention}'s worth.{reason_text}\n"
-            f"New worth: **{format_money(new_worth)}**"
+            f"\U0001F4B5 Added **{format_money(amount)}** to {member.mention}'s D{division.value} worth.{reason_text}\n"
+            f"New D{division.value} worth: **{format_money(new_worth)}**"
         )
 
-    @app_commands.command(name="removedriverworth", description="[Mod] Remove from a driver's personal worth.")
+    @app_commands.command(name="removedriverworth", description="[Mod] Remove from a driver's worth in a division.")
     @app_commands.describe(
-        member="Driver to update", amount="Amount to remove", reason="Optional reason (e.g. fine, penalty)"
+        member="Driver to update", division="Division the worth applies to",
+        amount="Amount to remove", reason="Optional reason (e.g. fine, penalty)",
     )
+    @app_commands.choices(division=DIVISION_CHOICES)
     @mod_only()
     async def removedriverworth(
         self,
         interaction: discord.Interaction,
         member: discord.Member,
+        division: app_commands.Choice[int],
         amount: app_commands.Range[int, 1],
         reason: str = None,
     ):
-        new_worth = await self.db.change_driver_worth(interaction.guild_id, member.id, -amount)
-        reason_text = f"\n📝 *{reason}*" if reason else ""
+        new_worth = await self.db.change_division_worth(interaction.guild_id, member.id, division.value, -amount)
+        reason_text = f"\n\U0001F4DD *{reason}*" if reason else ""
         await interaction.response.send_message(
-            f"💸 Removed **{format_money(amount)}** from {member.mention}'s worth.{reason_text}\n"
-            f"New worth: **{format_money(new_worth)}**"
+            f"\U0001F4B8 Removed **{format_money(amount)}** from {member.mention}'s D{division.value} worth.{reason_text}\n"
+            f"New D{division.value} worth: **{format_money(new_worth)}**"
         )
 
     @setdriver.error
