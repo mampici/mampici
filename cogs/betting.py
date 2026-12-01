@@ -3,15 +3,14 @@ from discord import app_commands
 from discord.ext import commands
 
 from permissions import mod_only
-try:
-    from permissions import is_mod
-except ImportError:
-    from config import MOD_ROLE_NAMES
+from config import MOD_ROLE_NAMES
 
-    def is_mod(member) -> bool:
-        if member.guild_permissions.administrator:
-            return True
-        return any(role.name.lower() in MOD_ROLE_NAMES for role in member.roles)
+
+def is_mod(member) -> bool:
+    """Checks the member directly (role names / admin), independent of permissions.py."""
+    if member.guild_permissions.administrator:
+        return True
+    return any(role.name.lower() in MOD_ROLE_NAMES for role in member.roles)
 from cogs.divisions import DIVISION_CHOICES
 
 MAX_BETS_PER_EVENT = 3

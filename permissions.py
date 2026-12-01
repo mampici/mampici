@@ -4,10 +4,12 @@ from discord import app_commands
 from config import MOD_ROLE_NAMES
 
 
-def is_mod(member) -> bool:
-    if isinstance(member, discord.Member) and member.guild_permissions.administrator:
+def is_mod(target) -> bool:
+    """Accepts either an Interaction or a Member."""
+    member = getattr(target, "user", None) or target
+    if getattr(member, "guild_permissions", None) and member.guild_permissions.administrator:
         return True
-    return any(role.name.lower() in MOD_ROLE_NAMES for role in member.roles)
+    return any(role.name.lower() in MOD_ROLE_NAMES for role in getattr(member, "roles", []))
 
 
 def mod_only():
