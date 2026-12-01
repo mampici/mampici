@@ -123,6 +123,22 @@ class Database:
             )
             await db.execute(
                 """
+                CREATE TABLE IF NOT EXISTS team_cost_settings (
+                    guild_id INTEGER NOT NULL,
+                    division INTEGER NOT NULL,
+                    weekly_running INTEGER NOT NULL DEFAULT 0,
+                    weekly_reserve INTEGER NOT NULL DEFAULT 0,
+                    luxury_threshold INTEGER NOT NULL DEFAULT 0,
+                    luxury_rate REAL NOT NULL DEFAULT 0,
+                    repair_minor INTEGER NOT NULL DEFAULT 0,
+                    repair_major INTEGER NOT NULL DEFAULT 0,
+                    repair_severe INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, division)
+                )
+                """
+            )
+            await db.execute(
+                """
                 CREATE TABLE IF NOT EXISTS economy_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     guild_id INTEGER NOT NULL,
@@ -1541,6 +1557,107 @@ class Database:
         if not lic:
             return False
         return lic["status"] == "valid" or bool(lic["exempt"])
+
+    # ---------------- Team economy costs ----------------
+
+    DEFAULT_TEAM_COSTS = {
+        1: {"weekly_running": 2_500_000, "weekly_reserve": 500_000, "luxury_threshold": 50_000_000,
+            "luxury_rate": 0.10, "repair_minor": 500_000, "repair_major": 2_000_000, "repair_severe": 4_000_000},
+        2: {"weekly_running": 150_000, "weekly_reserve": 50_000, "luxury_threshold": 10_000_000,
+            "luxury_rate": 0.10, "repair_minor": 50_000, "repair_major": 200_000, "repair_severe": 400_000},
+        3: {"weekly_running": 0, "weekly_reserve": 0, "luxury_threshold": 0,
+            "luxury_rate": 0.0, "repair_minor": 25_000, "repair_major": 100_000, "repair_severe": 200_000},
+    }
+
+    async def get_team_costs(self, guild_id: int, division: int) -> dict:
+        defaults = self.DEFAULT_TEAM_COSTS.get(division, self.DEFAULT_TEAM_COSTS[3])
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM team_cost_settings WHERE guild_id = ? AND division = ?", (guild_id, division)
+            )
+            row = await cursor.fetchone()
+            if row:
+                return dict(row)
+        await self.set_team_costs(guild_id, division, **defaults)
+        merged = {"guild_id": guild_id, "division": division}
+        merged.update(defaults)
+        return merged
+
+    async def set_team_costs(self, guild_id: int, division: int, **fields) -> dict:
+        current = await self.get_team_costs_raw(guild_id, division)
+        current.update(fields)
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO team_cost_settings (guild_id, division, weekly_running, weekly_reserve,
+                    luxury_threshold, luxury_rate, repair_minor, repair_major, repair_severe)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, division) DO UPDATE SET
+                    weekly_running = excluded.weekly_running, weekly_reserve = excluded.weekly_reserve,
+                    luxury_threshold = excluded.luxury_threshold, luxury_rate = excluded.luxury_rate,
+                    repair_minor = excluded.repair_minor, repair_major = excluded.repair_major,
+                    repair_severe = excluded.repair_severe
+                """,
+                (
+                    guild_id, division, current["weekly_running"], current["weekly_reserve"],
+                    current["luxury_threshold"], current["luxury_rate"],
+                    current["repair_minor"], current["repair_major"], current["repair_severe"],
+                ),
+            )
+            await db.commit()
+        return current
+
+    async def get_team_costs_raw(self, guild_id: int, division: int) -> dict:
+        defaults = self.DEFAULT_TEAM_COSTS.get(division, self.DEFAULT_TEAM_COSTS[3])
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM team_cost_settings WHERE guild_id = ? AND division = ?", (guild_id, division)
+            )
+            row = await cursor.fetchone()
+            if row:
+                return dict(row)
+        merged = {"guild_id": guild_id, "division": division}
+        merged.update(defaults)
+        return merged
+
+    async def count_reserves(self, guild_id: int, division: int, team_name: str) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT COUNT(*) FROM division_lineups WHERE guild_id = ? AND division = ? "
+                "AND LOWER(team_name) = LOWER(?) AND role = 'reserve'",
+                (guild_id, division, team_name),
+            )
+            row = await cursor.fetchone()
+            return row[0] or 0
+
+    async def pay_team_weekly_costs(self, guild_id: int, division: int) -> list:
+        """Deduct weekly running cost + reserve costs from every team in the division.
+        Teams are allowed to go negative (debt). Returns [(team, cost, reserves, new_balance)]."""
+        costs = await self.get_team_costs(guild_id, division)
+        teams = await self.list_teams(guild_id, division)
+        results = []
+        for t in teams:
+            reserves = await self.count_reserves(guild_id, division, t["name"])
+            amount = costs["weekly_running"] + costs["weekly_reserve"] * reserves
+            new_balance = await self.change_team_balance(guild_id, t["name"], division, -amount)
+            results.append((t["name"], amount, reserves, new_balance))
+        return results
+
+    async def apply_luxury_fee(self, guild_id: int, division: int) -> list:
+        costs = await self.get_team_costs(guild_id, division)
+        teams = await self.list_teams(guild_id, division)
+        results = []
+        for t in teams:
+            excess = t["balance"] - costs["luxury_threshold"]
+            if excess <= 0:
+                results.append((t["name"], 0, t["balance"]))
+                continue
+            tax = int(excess * costs["luxury_rate"])
+            new_balance = await self.change_team_balance(guild_id, t["name"], division, -tax)
+            results.append((t["name"], tax, new_balance))
+        return results
 
 
 def datetime_utcnow():
