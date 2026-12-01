@@ -167,7 +167,8 @@ class Drivers(commands.Cog):
             lic_value = "Not issued"
         embed.add_field(name="🪪 Super Licence", value=lic_value, inline=True)
 
-        embed.add_field(name="💰 Personal Worth", value=format_money(driver["worth"]), inline=True)
+        if assignments.get(division):
+            embed.add_field(name="💰 Personal Worth", value=format_money(driver["worth"]), inline=True)
         embed.add_field(
             name="🏦 Team Worth",
             value="\n".join(worth_lines) if worth_lines else "No team",
