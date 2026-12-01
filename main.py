@@ -17,6 +17,7 @@ EXTENSIONS = [
     "cogs.moderation",
     "cogs.stats",
     "cogs.betting",
+    "cogs.superlicence",
     "cogs.ai",
 ]
 

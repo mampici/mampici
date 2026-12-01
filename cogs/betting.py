@@ -520,6 +520,22 @@ class Betting(commands.Cog):
                 f"Division {division.value} has no drivers in its lineup yet.", ephemeral=True
             )
             return
+        if await self.db.get_licence_enforce(interaction.guild_id):
+            season = await self.db.get_active_season(interaction.guild_id)
+            unlicensed = [
+                r["driver_name"] for r in lineup
+                if r["role"] == "driver" and r["driver_name"]
+                and not await self.db.has_valid_licence(interaction.guild_id, r["user_id"], season)
+            ]
+            if unlicensed:
+                await interaction.response.send_message(
+                    "🪪 Licence enforcement is ON — these drivers don't have a valid Super Licence for "
+                    f"Season {season}: **{', '.join(unlicensed)}**.\n"
+                    "Have them pay with `/licence`, exempt them with `/exemptlicence`, or turn enforcement "
+                    "off with `/licencetoggle`.",
+                    ephemeral=True,
+                )
+                return
         event_id = await self.db.create_event(
             interaction.guild_id, name, division.value, interaction.channel_id,
             {"exact": rate_exact, "win": rate_win, "podium": rate_podium, "top10": rate_top10, "dnf": rate_dnf},

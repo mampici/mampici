@@ -155,6 +155,18 @@ class Drivers(commands.Cog):
         )
         embed.add_field(name="👑 Championships (career)", value=str(career["championships"]), inline=True)
 
+        licence = await self.db.get_licence(guild.id, driver["user_id"], season)
+        if licence:
+            lic_value = "🏅 Exempt" if licence["exempt"] else {
+                "valid": "✅ Valid",
+                "pending": "🟡 Pending",
+                "insufficient": "🔴 Insufficient funds",
+                "expired": "⛔ Expired",
+            }.get(licence["status"], licence["status"])
+        else:
+            lic_value = "Not issued"
+        embed.add_field(name="🪪 Super Licence", value=lic_value, inline=True)
+
         embed.add_field(name="💰 Personal Worth", value=format_money(driver["worth"]), inline=True)
         embed.add_field(
             name="🏦 Team Worth",

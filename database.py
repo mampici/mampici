@@ -87,6 +87,55 @@ class Database:
             )
             await db.execute(
                 """
+                CREATE TABLE IF NOT EXISTS superlicences (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    season INTEGER NOT NULL,
+                    division INTEGER,
+                    points INTEGER NOT NULL DEFAULT 0,
+                    fee INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    exempt INTEGER NOT NULL DEFAULT 0,
+                    paid_at TEXT,
+                    updated_at TEXT,
+                    PRIMARY KEY (guild_id, user_id, season)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS licence_settings (
+                    guild_id INTEGER NOT NULL,
+                    division INTEGER NOT NULL,
+                    base_fee INTEGER NOT NULL,
+                    per_point INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, division)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS licence_config (
+                    guild_id INTEGER PRIMARY KEY,
+                    enforce INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS economy_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER,
+                    type TEXT NOT NULL,
+                    description TEXT,
+                    amount INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+                """
+            )
+            await db.execute(
+                """
                 CREATE TABLE IF NOT EXISTS seasons (
                     guild_id INTEGER NOT NULL,
                     season INTEGER NOT NULL,
@@ -1219,3 +1268,281 @@ class Database:
                 (guild_id,),
             )
             return {row[0]: row[1] for row in await cursor.fetchall()}
+
+
+    # ---------------- Super Licences ----------------
+
+    DEFAULT_LICENCE_FEES = {1: (500_000, 100_000), 2: (100_000, 10_000), 3: (100_000, 10_000)}
+    LICENCE_STATUSES = ("valid", "pending", "insufficient", "expired")
+
+    async def list_all_drivers(self, guild_id: int) -> list:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute("SELECT * FROM drivers WHERE guild_id = ?", (guild_id,))
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def get_licence_fees(self, guild_id: int, division: int) -> dict:
+        base, per_point = self.DEFAULT_LICENCE_FEES.get(division, self.DEFAULT_LICENCE_FEES[3])
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT base_fee, per_point FROM licence_settings WHERE guild_id = ? AND division = ?",
+                (guild_id, division),
+            )
+            row = await cursor.fetchone()
+            if row:
+                return {"base_fee": row["base_fee"], "per_point": row["per_point"]}
+        await self.set_licence_fees(guild_id, division, base, per_point)
+        return {"base_fee": base, "per_point": per_point}
+
+    async def set_licence_fees(self, guild_id: int, division: int, base_fee: int, per_point: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO licence_settings (guild_id, division, base_fee, per_point) VALUES (?, ?, ?, ?)
+                ON CONFLICT(guild_id, division) DO UPDATE SET base_fee = excluded.base_fee, per_point = excluded.per_point
+                """,
+                (guild_id, division, base_fee, per_point),
+            )
+            await db.commit()
+
+    async def get_licence_enforce(self, guild_id: int) -> bool:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute("SELECT enforce FROM licence_config WHERE guild_id = ?", (guild_id,))
+            row = await cursor.fetchone()
+            return bool(row[0]) if row else False
+
+    async def set_licence_enforce(self, guild_id: int, enabled: bool):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO licence_config (guild_id, enforce) VALUES (?, ?)
+                ON CONFLICT(guild_id) DO UPDATE SET enforce = excluded.enforce
+                """,
+                (guild_id, int(enabled)),
+            )
+            await db.commit()
+
+    async def log_economy(self, guild_id: int, user_id, log_type: str, description: str, amount: int = 0):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "INSERT INTO economy_log (guild_id, user_id, type, description, amount) VALUES (?, ?, ?, ?, ?)",
+                (guild_id, user_id, log_type, description, amount),
+            )
+            await db.commit()
+
+    async def list_economy_log(self, guild_id: int, user_id=None, limit: int = 25) -> list:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            if user_id is None:
+                cursor = await db.execute(
+                    "SELECT * FROM economy_log WHERE guild_id = ? ORDER BY id DESC LIMIT ?", (guild_id, limit)
+                )
+            else:
+                cursor = await db.execute(
+                    "SELECT * FROM economy_log WHERE guild_id = ? AND user_id = ? ORDER BY id DESC LIMIT ?",
+                    (guild_id, user_id, limit),
+                )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def _licence_division_and_points(self, guild_id: int, user_id: int, points_season: int):
+        """Division for the licence (top-tier ride) and that division's points from points_season."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT division, points FROM driver_division_stats WHERE guild_id = ? AND user_id = ? AND season = ?",
+                (guild_id, user_id, points_season),
+            )
+            rows = [dict(r) for r in await cursor.fetchall()]
+            if rows:
+                best = max(rows, key=lambda r: (r["points"], -r["division"]))
+                return best["division"], best["points"]
+            cursor = await db.execute(
+                "SELECT MIN(division) FROM division_lineups WHERE guild_id = ? AND user_id = ?",
+                (guild_id, user_id),
+            )
+            row = await cursor.fetchone()
+            return (row[0] or 1), 0
+
+    async def calculate_licence_fee(self, guild_id: int, user_id: int, points_season: int) -> dict:
+        division, points = await self._licence_division_and_points(guild_id, user_id, points_season)
+        fees = await self.get_licence_fees(guild_id, division)
+        fee = fees["base_fee"] + int(points * fees["per_point"])
+        return {"division": division, "points": points, "base_fee": fees["base_fee"], "per_point": fees["per_point"], "fee": fee}
+
+    async def open_licence_renewal(self, guild_id: int, season: int, points_season: int) -> list:
+        """Create/refresh licence rows for `season` from points scored in `points_season`.
+        Keeps existing valid/exempt rows. Returns the upserted rows."""
+        drivers = await self.list_all_drivers(guild_id)
+        results = []
+        for d in drivers:
+            info = await self.calculate_licence_fee(guild_id, d["user_id"], points_season)
+            existing = await self.get_licence(guild_id, d["user_id"], season)
+            if existing and (existing["status"] == "valid" or existing["exempt"]):
+                results.append(existing)
+                continue
+            status = "pending" if (d["cash"] or 0) >= info["fee"] else "insufficient"
+            lic = await self.upsert_licence(
+                guild_id, d["user_id"], season,
+                division=info["division"], points=info["points"], fee=info["fee"], status=status,
+            )
+            results.append(lic)
+        return results
+
+    async def recalculate_licence_fees(self, guild_id: int, season: int, points_season: int) -> int:
+        """Recompute fees from (possibly corrected) stats for licences not yet paid."""
+        licences = await self.list_licences(guild_id, season)
+        changed = 0
+        for lic in licences:
+            if lic["status"] == "valid" or lic["exempt"]:
+                continue
+            info = await self.calculate_licence_fee(guild_id, lic["user_id"], points_season)
+            driver = await self.get_driver(guild_id, lic["user_id"])
+            status = "pending" if (driver["cash"] or 0) >= info["fee"] else "insufficient"
+            await self.upsert_licence(
+                guild_id, lic["user_id"], season,
+                division=info["division"], points=info["points"], fee=info["fee"], status=status,
+            )
+            changed += 1
+        return changed
+
+    async def upsert_licence(self, guild_id: int, user_id: int, season: int, **fields) -> dict:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM superlicences WHERE guild_id = ? AND user_id = ? AND season = ?",
+                (guild_id, user_id, season),
+            )
+            row = await cursor.fetchone()
+            current = dict(row) if row else {
+                "division": None, "points": 0, "fee": 0, "status": "pending", "exempt": 0, "paid_at": None,
+            }
+            merged = {**current, **fields}
+            merged.setdefault("updated_at", datetime_utcnow())
+            await db.execute(
+                """
+                INSERT INTO superlicences (guild_id, user_id, season, division, points, fee, status, exempt, paid_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id, season) DO UPDATE SET
+                    division = excluded.division, points = excluded.points, fee = excluded.fee,
+                    status = excluded.status, exempt = excluded.exempt, paid_at = excluded.paid_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    guild_id, user_id, season, merged["division"], merged["points"], merged["fee"],
+                    merged["status"], merged["exempt"], merged["paid_at"], merged["updated_at"],
+                ),
+            )
+            await db.commit()
+            cursor = await db.execute(
+                "SELECT * FROM superlicences WHERE guild_id = ? AND user_id = ? AND season = ?",
+                (guild_id, user_id, season),
+            )
+            return dict(await cursor.fetchone())
+
+    async def get_licence(self, guild_id: int, user_id: int, season: int):
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM superlicences WHERE guild_id = ? AND user_id = ? AND season = ?",
+                (guild_id, user_id, season),
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def list_licences(self, guild_id: int, season: int) -> list:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT s.*, d.driver_name FROM superlicences s
+                LEFT JOIN drivers d ON d.guild_id = s.guild_id AND d.user_id = s.user_id
+                WHERE s.guild_id = ? AND s.season = ?
+                ORDER BY s.status, s.fee DESC
+                """,
+                (guild_id, season),
+            )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def set_licence_status(self, guild_id: int, user_id: int, season: int, status: str):
+        return await self.upsert_licence(guild_id, user_id, season, status=status)
+
+    async def set_licence_exempt(self, guild_id: int, user_id: int, season: int, exempt: bool):
+        return await self.upsert_licence(guild_id, user_id, season, exempt=int(exempt))
+
+    async def expire_unpaid_licences(self, guild_id: int, season: int) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "UPDATE superlicences SET status = 'expired', updated_at = ? "
+                "WHERE guild_id = ? AND season = ? AND status IN ('pending', 'insufficient') AND exempt = 0",
+                (datetime_utcnow(), guild_id, season),
+            )
+            await db.commit()
+            return cursor.rowcount
+
+    async def pay_licence(self, guild_id: int, user_id: int, season: int) -> dict:
+        """Atomically deduct the fee from the driver's personal cash and mark the licence valid.
+        Never goes negative, never double-charges, and logs the payment."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            await db.execute("BEGIN")
+            cursor = await db.execute(
+                "SELECT * FROM superlicences WHERE guild_id = ? AND user_id = ? AND season = ?",
+                (guild_id, user_id, season),
+            )
+            lic = await cursor.fetchone()
+            if not lic:
+                await db.rollback()
+                return {"ok": False, "reason": "no_licence"}
+            if lic["exempt"]:
+                await db.rollback()
+                return {"ok": False, "reason": "exempt"}
+            if lic["status"] == "valid":
+                await db.rollback()
+                return {"ok": False, "reason": "already_paid"}
+            if lic["status"] == "expired":
+                await db.rollback()
+                return {"ok": False, "reason": "expired"}
+            cursor = await db.execute(
+                "SELECT cash FROM drivers WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+            )
+            driver = await cursor.fetchone()
+            cash = driver["cash"] if driver else 0
+            if cash < lic["fee"]:
+                await db.execute(
+                    "UPDATE superlicences SET status = 'insufficient', updated_at = ? "
+                    "WHERE guild_id = ? AND user_id = ? AND season = ?",
+                    (datetime_utcnow(), guild_id, user_id, season),
+                )
+                await db.commit()
+                return {"ok": False, "reason": "insufficient", "fee": lic["fee"], "cash": cash}
+            remaining = cash - lic["fee"]
+            await db.execute(
+                "UPDATE drivers SET cash = ? WHERE guild_id = ? AND user_id = ?", (remaining, guild_id, user_id)
+            )
+            paid_at = datetime_utcnow()
+            await db.execute(
+                "UPDATE superlicences SET status = 'valid', paid_at = ?, updated_at = ? "
+                "WHERE guild_id = ? AND user_id = ? AND season = ?",
+                (paid_at, paid_at, guild_id, user_id, season),
+            )
+            await db.execute(
+                "INSERT INTO economy_log (guild_id, user_id, type, description, amount) VALUES (?, ?, ?, ?, ?)",
+                (
+                    guild_id, user_id, "licence_payment",
+                    f"Super Licence paid for Season {season} (D{lic['division']}, {lic['points']} pts)", -lic["fee"],
+                ),
+            )
+            await db.commit()
+            return {"ok": True, "fee": lic["fee"], "remaining": remaining, "paid_at": paid_at}
+
+    async def has_valid_licence(self, guild_id: int, user_id: int, season: int) -> bool:
+        lic = await self.get_licence(guild_id, user_id, season)
+        if not lic:
+            return False
+        return lic["status"] == "valid" or bool(lic["exempt"])
+
+
+def datetime_utcnow():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
