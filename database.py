@@ -124,6 +124,7 @@ class Database:
                     pole_bonus INTEGER NOT NULL DEFAULT 0,
                     termination_fee INTEGER NOT NULL DEFAULT 0,
                     duration INTEGER NOT NULL DEFAULT 1,
+                    clauses TEXT,
                     signed_at TEXT NOT NULL DEFAULT (datetime('now')),
                     PRIMARY KEY (guild_id, user_id, division)
                 )
@@ -424,6 +425,7 @@ class Database:
                     "pole_bonus": "INTEGER NOT NULL DEFAULT 0",
                     "termination_fee": "INTEGER NOT NULL DEFAULT 0",
                     "duration": "INTEGER NOT NULL DEFAULT 1",
+                    "clauses": "TEXT",
                 },
             )
             await self._add_missing_columns(
@@ -774,6 +776,7 @@ class Database:
         self, guild_id: int, user_id: int, division: int, weekly_salary: int,
         signing_bonus: int = None, win_bonus: int = None, podium_bonus: int = None,
         pole_bonus: int = None, termination_fee: int = None, duration: int = None,
+        clauses: str = None,
     ):
         """Writes the contract. Arguments left as None keep their current stored value
         (or their default for a brand new contract), so /transfer never wipes the terms."""
@@ -792,11 +795,13 @@ class Database:
                 "pole_bonus": current.get("pole_bonus") or 0,
                 "termination_fee": current.get("termination_fee") or 0,
                 "duration": current.get("duration") or 1,
+                "clauses": current.get("clauses"),
             }
             for key, val in (
                 ("signing_bonus", signing_bonus), ("win_bonus", win_bonus),
                 ("podium_bonus", podium_bonus), ("pole_bonus", pole_bonus),
                 ("termination_fee", termination_fee), ("duration", duration),
+                ("clauses", clauses),
             ):
                 if val is not None:
                     values[key] = val
@@ -804,18 +809,19 @@ class Database:
                 """
                 INSERT INTO contracts (
                     guild_id, user_id, division, weekly_salary, signing_bonus,
-                    win_bonus, podium_bonus, pole_bonus, termination_fee, duration
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    win_bonus, podium_bonus, pole_bonus, termination_fee, duration, clauses
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id, user_id, division) DO UPDATE SET
                     weekly_salary = excluded.weekly_salary, signed_at = datetime('now'),
                     signing_bonus = excluded.signing_bonus, win_bonus = excluded.win_bonus,
                     podium_bonus = excluded.podium_bonus, pole_bonus = excluded.pole_bonus,
-                    termination_fee = excluded.termination_fee, duration = excluded.duration
+                    termination_fee = excluded.termination_fee, duration = excluded.duration,
+                    clauses = excluded.clauses
                 """,
                 (
                     guild_id, user_id, division, weekly_salary, values["signing_bonus"],
                     values["win_bonus"], values["podium_bonus"], values["pole_bonus"],
-                    values["termination_fee"], values["duration"],
+                    values["termination_fee"], values["duration"], values["clauses"],
                 ),
             )
             await db.commit()
@@ -981,6 +987,14 @@ class Database:
                 (guild_id, user_id, division),
             )
             await db.commit()
+
+    async def clear_grid(self, guild_id: int) -> int:
+        """Season reset: removes every team assignment and every contract."""
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute("DELETE FROM contracts WHERE guild_id = ?", (guild_id,))
+            cursor = await db.execute("DELETE FROM division_lineups WHERE guild_id = ?", (guild_id,))
+            await db.commit()
+            return cursor.rowcount
 
     async def get_division_team(self, guild_id: int, user_id: int, division: int):
         async with aiosqlite.connect(self.path) as db:

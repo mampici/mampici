@@ -52,6 +52,7 @@ class ContractOfferView(ui.View):
             f"**Pole bonus:** {money(o['pole_bonus'])}\n"
             f"**Termination fee:** "
             + (money(o["termination_fee"]) if o["termination_fee"] > 0 else "not set (value + remaining salary + 20%)")
+            + (f"\n**Clauses:** {o['clauses']}" if o.get("clauses") else "")
         )
 
     async def _finish(self, interaction: discord.Interaction, text: str, color: discord.Color):
@@ -86,6 +87,7 @@ class ContractOfferView(ui.View):
             signing_bonus=o["signing_bonus"], win_bonus=o["win_bonus"],
             podium_bonus=o["podium_bonus"], pole_bonus=o["pole_bonus"],
             termination_fee=o["termination_fee"], duration=o["duration"],
+            clauses=o.get("clauses"),
         )
         pay_line = ""
         if o["signing_bonus"] > 0:
@@ -159,6 +161,7 @@ class Contracts(commands.Cog):
         podium_bonus="Bonus for a P2/P3 finish (default 0)",
         pole_bonus="Bonus for qualifying P1 (default 0)",
         termination_fee="Fixed compensation if the contract is broken (default: value + remaining salary + 20%)",
+        clauses="Free-text clauses (e.g. release options, test duties) — shown on the contract",
     )
     @app_commands.choices(
         division=DIVISION_CHOICES,
@@ -173,6 +176,7 @@ class Contracts(commands.Cog):
         salary: int, duration: int = 1, role: app_commands.Choice[str] = None,
         signing_bonus: int = 0, win_bonus: int = 0,
         podium_bonus: int = 0, pole_bonus: int = 0, termination_fee: int = 0,
+        clauses: str = None,
     ):
         guild = interaction.guild
         if salary <= 0:
@@ -208,12 +212,15 @@ class Contracts(commands.Cog):
                 ephemeral=True,
             )
             return
+        if clauses and len(clauses) > 600:
+            await interaction.response.send_message("Clauses must be 600 characters or fewer.", ephemeral=True)
+            return
         offer = {
             "team": team, "division": division.value, "driver": driver, "salary": salary,
             "duration": duration, "role": role.value if role else "driver",
             "signing_bonus": signing_bonus, "win_bonus": win_bonus,
             "podium_bonus": podium_bonus, "pole_bonus": pole_bonus,
-            "termination_fee": termination_fee,
+            "termination_fee": termination_fee, "clauses": clauses,
         }
         embed = discord.Embed(
             title=f"📄 Division {division.value} Contract — {team}",
@@ -319,6 +326,19 @@ class Contracts(commands.Cog):
         await interaction.followup.send(
             f"📬 Sent **{sent}** contract offer(s) for Division {division.value} "
             f"({duration} season(s) each).{note}" + (f"\n**Skipped:**\n{skip_text}" if skip_text else "")
+        )
+
+    @app_commands.command(name="cleargrid", description="[Mod] Season reset: remove every team assignment and contract.")
+    @mod_only()
+    async def cleargrid(self, interaction: discord.Interaction):
+        count = await self.db.clear_grid(interaction.guild_id)
+        await self.db.log_economy(
+            interaction.guild_id, None, "economy_admin",
+            f"Season reset: {count} team assignment(s) and all contracts cleared",
+        )
+        await interaction.response.send_message(
+            f"🧹 Season reset done — **{count}** team assignment(s) removed and every contract cleared. "
+            f"Everyone is now a free agent; hand out new deals with `/sendcontract`."
         )
 
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team for a fee.")
@@ -472,10 +492,11 @@ class Contracts(commands.Cog):
                     f"\n　 📄 Termination fee: {money(fee)}"
                     if fee > 0 else "\n　 📄 Termination: formula (value + remaining + 20%)"
                 )
+                clause_line = f"\n　 📜 Clauses: {contract['clauses']}" if contract.get("clauses") else ""
                 lines.append(
                     f"D{div}: {get_team_emoji(guild, a['team_name'])} **{a['team_name']}{tag}** — "
                     f"{money(salary)}/week ({money(salary * RACES_PER_SEASON)}/season), "
-                    f"{duration} season(s){bonus}{term}"
+                    f"{duration} season(s){bonus}{term}{clause_line}"
                 )
             embed = discord.Embed(
                 title=f"📝 Contracts — {member.display_name}",
