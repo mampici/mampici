@@ -28,21 +28,36 @@ class Contracts(commands.Cog):
     def db(self):
         return self.bot.db
 
-    @app_commands.command(name="sign", description="[Mod] Sign a driver to a team with a weekly salary.")
+    @app_commands.command(name="sign", description="[Mod] Sign a driver: weekly salary + bonuses in one contract.")
     @app_commands.describe(
         member="Driver to sign", division="Division", team="Team signing the driver",
         salary="Weekly salary (your choice — /salaryrange shows the recommended range)",
+        signing_bonus="One-off bonus paid up front at signing (default 0)",
+        win_bonus="Bonus paid to the driver for a P1 finish (default 0)",
+        podium_bonus="Bonus paid for a P2/P3 finish (default 0)",
+        pole_bonus="Bonus paid for qualifying P1 (default 0, paid with /paybonus)",
+        termination_fee="Fixed compensation if this contract is broken (default: value + remaining salary + 20%)",
     )
     @app_commands.choices(division=DIVISION_CHOICES)
     @mod_only()
     async def sign(
         self, interaction: discord.Interaction, member: discord.Member,
         division: app_commands.Choice[int], team: str, salary: int,
+        signing_bonus: int = 0, win_bonus: int = 0, podium_bonus: int = 0,
+        pole_bonus: int = 0, termination_fee: int = 0,
     ):
         guild = interaction.guild
         if salary <= 0:
             await interaction.response.send_message("Salary must be positive.", ephemeral=True)
             return
+        for label, amount in (
+            ("Signing bonus", signing_bonus), ("Win bonus", win_bonus),
+            ("Podium bonus", podium_bonus), ("Pole bonus", pole_bonus),
+            ("Termination fee", termination_fee),
+        ):
+            if amount < 0:
+                await interaction.response.send_message(f"{label} can't be negative.", ephemeral=True)
+                return
         team_row = await self.db.get_team(guild.id, team, division.value)
         if not team_row:
             await interaction.response.send_message(f"**{team}** doesn't exist in Division {division.value}.", ephemeral=True)
@@ -56,19 +71,76 @@ class Contracts(commands.Cog):
             )
             return
         await self.db.assign_division_team(guild.id, member.id, division.value, team, "driver")
-        await self.db.upsert_contract(guild.id, member.id, division.value, salary)
+        await self.db.upsert_contract(
+            guild.id, member.id, division.value, salary,
+            signing_bonus=signing_bonus, win_bonus=win_bonus, podium_bonus=podium_bonus,
+            pole_bonus=pole_bonus, termination_fee=termination_fee,
+        )
         emoji = get_team_emoji(guild, team)
         await self.db.log_economy(
             guild.id, member.id, "contract",
-            f"Signed to {team} (D{division.value}) at {money(salary)}/week", 0,
+            f"Signed to {team} (D{division.value}) at {money(salary)}/week"
+            f" + signing {money(signing_bonus)}, win {money(win_bonus)}, podium {money(podium_bonus)}",
+            0,
+        )
+        sign_line = ""
+        if signing_bonus > 0:
+            team_balance = await self.db.change_team_balance(guild.id, team, division.value, -signing_bonus)
+            driver_cash = await self.db.change_driver_cash(guild.id, member.id, signing_bonus)
+            sign_line = (
+                f"\n💰 Signing bonus **{money(signing_bonus)}** paid up front — "
+                f"{team}: {money(team_balance)} • {member.display_name}: {money(driver_cash)}"
+            )
+        terms = (
+            f"🏆 Win bonus: {money(win_bonus)} • 🥈 Podium: {money(podium_bonus)} • "
+            f"⏱️ Pole: {money(pole_bonus)}\n"
+            f"📄 Termination fee: "
+            + (money(termination_fee) if termination_fee > 0 else "not set (value + remaining salary + 20%)")
         )
         worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
         lo, hi = await self.db.salary_range(guild.id, worth)
         await interaction.response.send_message(
             f"✍️ {emoji} **{member.mention}** signed for **{team}** (D{division.value}) at "
-            f"**{money(salary)}/week** ({money(salary * RACES_PER_SEASON)} per season).\n"
-            f"Recommended range: {f'{money(lo)}–{money(hi)}/week' if worth else 'no value on file'}"
+            f"**{money(salary)}/week** ({money(salary * RACES_PER_SEASON)} per season).{sign_line}\n"
+            f"{terms}\n"
+            f"Recommended salary range: {f'{money(lo)}–{money(hi)}/week' if worth else 'no value on file'}"
             + ("" if not worth or lo <= salary <= hi else " ⚠️ *outside recommended range*")
+        )
+
+    @app_commands.command(name="paybonus", description="[Mod] Pay a driver a one-off bonus from their team.")
+    @app_commands.describe(
+        member="Driver receiving the bonus", division="Division of the team",
+        amount="Bonus amount", reason="Optional reason (e.g. pole position)",
+    )
+    @app_commands.choices(division=DIVISION_CHOICES)
+    @mod_only()
+    async def paybonus(
+        self, interaction: discord.Interaction, member: discord.Member,
+        division: app_commands.Choice[int], amount: int, reason: str = None,
+    ):
+        guild = interaction.guild
+        if amount <= 0:
+            await interaction.response.send_message("Amount must be positive.", ephemeral=True)
+            return
+        assignment = await self.db.get_division_assignment(guild.id, member.id, division.value)
+        if not assignment:
+            await interaction.response.send_message(
+                f"{member.mention} isn't signed in Division {division.value}.", ephemeral=True
+            )
+            return
+        team = assignment["team_name"]
+        team_balance = await self.db.change_team_balance(guild.id, team, division.value, -amount)
+        driver_cash = await self.db.change_driver_cash(guild.id, member.id, amount)
+        label = f" for {reason}" if reason else ""
+        await self.db.log_economy(
+            guild.id, member.id, "contract",
+            f"Bonus {money(amount)} paid by {team} (D{division.value}){label}", amount,
+        )
+        emoji = get_team_emoji(guild, team)
+        await interaction.response.send_message(
+            f"💰 {emoji} **{member.mention}** receives a **{money(amount)}** bonus from **{team}**"
+            f"{label}.\n"
+            f"🏟️ {team}: {money(team_balance)} • 👤 {member.display_name}: {money(driver_cash)}"
         )
 
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team for a fee.")
@@ -147,12 +219,22 @@ class Contracts(commands.Cog):
             )
             return
         team = assignment["team_name"]
+        contract = await self.db.get_contract(guild.id, member.id, division.value)
         worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
         salary = await self.db.get_weekly_salary(guild.id, member.id, division.value)
         div_stats = await self.db.get_driver_division_stats(guild.id, member.id, season, division.value)
         races_left = max(0, RACES_PER_SEASON - int(div_stats.get("race_starts", 0) or 0))
         remaining = salary * races_left
-        compensation = int((worth + remaining) * 1.2)
+        contract_fee = (contract.get("termination_fee") or 0) if contract else 0
+        if contract_fee > 0:
+            compensation = contract_fee
+            breakdown = f"Contract termination fee: **{money(compensation)}**"
+        else:
+            compensation = int((worth + remaining) * 1.2)
+            breakdown = (
+                f"Breakdown: value {money(worth)} + remaining salary {money(remaining)} "
+                f"({races_left} races × {money(salary)}) + 20% fee = **{money(compensation)}**"
+            )
         who = paid_by.value if paid_by else "team"
         if who == "team":
             payer, receiver = f"**{team}** (team balance)", f"{member.mention} (personal cash)"
@@ -181,8 +263,7 @@ class Contracts(commands.Cog):
         )
         await interaction.response.send_message(
             f"📄 {emoji} **{member.mention}** released from **{team}** (D{division.value}).\n"
-            f"Breakdown: value {money(worth)} + remaining salary {money(remaining)} "
-            f"({races_left} races × {money(salary)}) + 20% fee = **{money(compensation)}** paid by {payer} → {receiver}.\n{detail}"
+            f"{breakdown} paid by {payer} → {receiver}.\n{detail}"
         )
 
     @app_commands.command(name="setsalary", description="[Mod] Set a driver's weekly salary directly.")
@@ -278,12 +359,26 @@ class Contracts(commands.Cog):
                 a = await self.db.get_division_assignment(guild.id, member.id, div)
                 if not a:
                     continue
+                contract = await self.db.get_contract(guild.id, member.id, div) or {}
                 salary = await self.db.get_weekly_salary(guild.id, member.id, div)
                 worth = await self.db.get_driver_worth(guild.id, member.id, div)
-                lo, hi = await self.db.salary_range(worth or 0)
+                lo, hi = await self.db.salary_range(guild.id, worth or 0)
                 tag = " *(Reserve)*" if a["role"] == "reserve" else ""
                 rng = f" (range {money(lo)}–{money(hi)})" if worth else ""
-                lines.append(f"D{div}: {get_team_emoji(guild, a['team_name'])} **{a['team_name']}{tag}** — {money(salary)}/week{rng}")
+                bonus = (
+                    f"\n　 🏆 {money(contract.get('win_bonus') or 0)} • "
+                    f"🥈 {money(contract.get('podium_bonus') or 0)} • "
+                    f"⏱️ {money(contract.get('pole_bonus') or 0)}"
+                )
+                fee = contract.get("termination_fee") or 0
+                term = (
+                    f"\n　 📄 Termination fee: {money(fee)}"
+                    if fee > 0 else "\n　 📄 Termination: formula (value + remaining + 20%)"
+                )
+                lines.append(
+                    f"D{div}: {get_team_emoji(guild, a['team_name'])} **{a['team_name']}{tag}** — "
+                    f"{money(salary)}/week{rng}{bonus}{term}"
+                )
             embed = discord.Embed(
                 title=f"📝 Contracts — {member.display_name}",
                 description="\n".join(lines) or "*Not signed anywhere*",

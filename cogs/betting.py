@@ -661,6 +661,8 @@ class Betting(commands.Cog):
                 if await self.db.set_bet_status_if(b["id"], "accepted", "lost", 0):
                     lost += 1
 
+        bonuses = await self.db.settle_event_bonuses(guild.id, ev["id"])
+
         embed = discord.Embed(
             title=f"🏁 {ev['name']} — bets settled", color=discord.Color.gold()
         )
@@ -674,6 +676,14 @@ class Betting(commands.Cog):
             value="\n".join(winners)[:1000] if winners else "Nobody won this time.",
             inline=False,
         )
+        if bonuses:
+            bonus_lines = []
+            for team, name, _uid, bonus_type, amount, _tb, _dc in bonuses:
+                icon = "🏆" if bonus_type == "win" else "🥈"
+                bonus_lines.append(
+                    f"{icon} **{name}** — {money(amount)} {bonus_type} bonus → {team}"
+                )
+            embed.add_field(name="Contract bonuses", value="\n".join(bonus_lines)[:1000], inline=False)
         embed.add_field(
             name="Totals",
             value=f"Staked {money(total_staked)} • Paid out {money(total_paid)} • {len(winners)} won, {lost} lost"

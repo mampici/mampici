@@ -118,6 +118,11 @@ class Database:
                     user_id INTEGER NOT NULL,
                     division INTEGER NOT NULL,
                     weekly_salary INTEGER NOT NULL DEFAULT 0,
+                    signing_bonus INTEGER NOT NULL DEFAULT 0,
+                    win_bonus INTEGER NOT NULL DEFAULT 0,
+                    podium_bonus INTEGER NOT NULL DEFAULT 0,
+                    pole_bonus INTEGER NOT NULL DEFAULT 0,
+                    termination_fee INTEGER NOT NULL DEFAULT 0,
                     signed_at TEXT NOT NULL DEFAULT (datetime('now')),
                     PRIMARY KEY (guild_id, user_id, division)
                 )
@@ -404,6 +409,16 @@ class Database:
             )
             await self._add_missing_columns(
                 db, "division_lineups", {"role": "TEXT NOT NULL DEFAULT 'driver'"}
+            )
+            await self._add_missing_columns(
+                db, "contracts",
+                {
+                    "signing_bonus": "INTEGER NOT NULL DEFAULT 0",
+                    "win_bonus": "INTEGER NOT NULL DEFAULT 0",
+                    "podium_bonus": "INTEGER NOT NULL DEFAULT 0",
+                    "pole_bonus": "INTEGER NOT NULL DEFAULT 0",
+                    "termination_fee": "INTEGER NOT NULL DEFAULT 0",
+                },
             )
             await self._add_missing_columns(
                 db, "team_records", {"best_wcc_season": "INTEGER"}
@@ -752,17 +767,97 @@ class Database:
         worth = await self.get_driver_worth(guild_id, user_id, division) or 0
         return int(worth * 0.003)
 
-    async def upsert_contract(self, guild_id: int, user_id: int, division: int, weekly_salary: int):
+    async def upsert_contract(
+        self, guild_id: int, user_id: int, division: int, weekly_salary: int,
+        signing_bonus: int = None, win_bonus: int = None, podium_bonus: int = None,
+        pole_bonus: int = None, termination_fee: int = None,
+    ):
+        """Writes the contract. Bonus arguments left as None keep their current stored value
+        (or 0 for a brand new contract), so /setsalary and /transfer never wipe the bonuses."""
         async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM contracts WHERE guild_id = ? AND user_id = ? AND division = ?",
+                (guild_id, user_id, division),
+            )
+            row = await cursor.fetchone()
+            current = dict(row) if row else {}
+            values = {
+                "signing_bonus": current.get("signing_bonus") or 0,
+                "win_bonus": current.get("win_bonus") or 0,
+                "podium_bonus": current.get("podium_bonus") or 0,
+                "pole_bonus": current.get("pole_bonus") or 0,
+                "termination_fee": current.get("termination_fee") or 0,
+            }
+            for key, val in (
+                ("signing_bonus", signing_bonus), ("win_bonus", win_bonus),
+                ("podium_bonus", podium_bonus), ("pole_bonus", pole_bonus),
+                ("termination_fee", termination_fee),
+            ):
+                if val is not None:
+                    values[key] = val
             await db.execute(
                 """
-                INSERT INTO contracts (guild_id, user_id, division, weekly_salary) VALUES (?, ?, ?, ?)
+                INSERT INTO contracts (
+                    guild_id, user_id, division, weekly_salary, signing_bonus,
+                    win_bonus, podium_bonus, pole_bonus, termination_fee
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id, user_id, division) DO UPDATE SET
-                    weekly_salary = excluded.weekly_salary, signed_at = datetime('now')
+                    weekly_salary = excluded.weekly_salary, signed_at = datetime('now'),
+                    signing_bonus = excluded.signing_bonus, win_bonus = excluded.win_bonus,
+                    podium_bonus = excluded.podium_bonus, pole_bonus = excluded.pole_bonus,
+                    termination_fee = excluded.termination_fee
                 """,
-                (guild_id, user_id, division, weekly_salary),
+                (
+                    guild_id, user_id, division, weekly_salary, values["signing_bonus"],
+                    values["win_bonus"], values["podium_bonus"], values["pole_bonus"],
+                    values["termination_fee"],
+                ),
             )
             await db.commit()
+
+    async def settle_event_bonuses(self, guild_id: int, event_id: int) -> list:
+        """Pays contract win/podium bonuses for a settled event: team balance -> driver cash.
+        Returns [(team, driver_name, user_id, bonus_type, amount, new_team_balance, new_driver_cash)]."""
+        ev = await self.get_event(guild_id, event_id)
+        if not ev or not ev.get("division"):
+            return []
+        division = ev["division"]
+        results = await self.get_event_results(event_id)
+        payouts = []
+        for user_id, r in results.items():
+            if r.get("dnf"):
+                continue
+            pos = r.get("position")
+            if pos == 1:
+                bonus_type, column = "win", "win_bonus"
+            elif pos in (2, 3):
+                bonus_type, column = "podium", "podium_bonus"
+            else:
+                continue
+            contract = await self.get_contract(guild_id, user_id, division)
+            if not contract:
+                continue
+            amount = contract.get(column) or 0
+            if amount <= 0:
+                continue
+            assignment = await self.get_division_assignment(guild_id, user_id, division)
+            if not assignment:
+                continue
+            driver = await self.get_driver(guild_id, user_id) or {}
+            name = driver.get("driver_name") or user_id
+            team_balance = await self.change_team_balance(guild_id, assignment["team_name"], division, -amount)
+            driver_cash = await self.change_driver_cash(guild_id, user_id, amount)
+            await self.log_economy(
+                guild_id, user_id, "contract",
+                f"{bonus_type.capitalize()} bonus {amount} paid by {assignment['team_name']} "
+                f"(D{division}, event {event_id})",
+                amount,
+            )
+            payouts.append(
+                (assignment["team_name"], name, user_id, bonus_type, amount, team_balance, driver_cash)
+            )
+        return payouts
 
     async def delete_contract(self, guild_id: int, user_id: int, division: int):
         async with aiosqlite.connect(self.path) as db:
