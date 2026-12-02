@@ -221,9 +221,9 @@ class Contracts(commands.Cog):
         rows = await self.db.get_team_leaderboard(interaction.guild_id, division, limit=25)
         current = (current or "").lower()
         return [
-            app_commands.Choice(name=r["name"], value=r["name"])
-            for r in rows
-            if current in r["name"].lower()
+            app_commands.Choice(name=name, value=name)
+            for name, _balance in rows
+            if current in name.lower()
         ][:25]
 
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team for a fee.")
