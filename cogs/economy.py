@@ -55,18 +55,26 @@ class TeamEconomy(commands.Cog):
     async def payrunningcosts(self, interaction: discord.Interaction, division: app_commands.Choice[int]):
         await interaction.response.defer()
         results = await self.db.pay_team_weekly_costs(interaction.guild_id, division.value)
+        salaries = await self.db.pay_weekly_salaries(interaction.guild_id, division.value)
+        team_salary = {}
+        for team, _name, _uid, sal, _tb, _dc in salaries:
+            team_salary[team] = team_salary.get(team, 0) + sal
         lines = []
         for name, amount, reserves, balance in sorted(results, key=lambda r: r[3]):
             emoji = get_team_emoji(interaction.guild, name)
+            sal = team_salary.get(name, 0)
+            total = amount + sal
             lines.append(
-                f"{emoji} **{name}** — {money(amount)} ({reserves} reserve{'s' if reserves != 1 else ''}) → {money(balance)}"
+                f"{emoji} **{name}** — {money(amount)} costs + {money(sal)} wages "
+                f"({reserves} reserve{'s' if reserves != 1 else ''}) = {money(total)} → {money(balance)}"
             )
+        total_out = sum(r[1] for r in results) + sum(s for _t, _n, _u, s, _tb, _dc in salaries)
         await self.db.log_economy(
             interaction.guild_id, None, "team_costs",
-            f"Weekly running costs billed for Division {division.value}", -sum(r[1] for r in results),
+            f"Weekly costs + salaries billed for Division {division.value}", -total_out,
         )
         embed = discord.Embed(
-            title=f"🏗️ Weekly costs billed — Division {division.value}",
+            title=f"🏗️ Weekly costs + salaries billed — Division {division.value}",
             description="\n".join(lines) or "*No teams*",
             color=discord.Color.blurple(),
         )

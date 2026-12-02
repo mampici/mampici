@@ -1,0 +1,287 @@
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from permissions import mod_only
+from cogs.divisions import get_team_emoji
+
+RACES_PER_SEASON = 17
+
+DIVISION_CHOICES = [
+    app_commands.Choice(name="Division 1", value=1),
+    app_commands.Choice(name="Division 2", value=2),
+    app_commands.Choice(name="Division 3", value=3),
+]
+
+
+def money(amount: int) -> str:
+    return f"${amount:,}"
+
+
+class Contracts(commands.Cog):
+    """Driver contracts: signing, transfers, releases, salaries."""
+
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+
+    @property
+    def db(self):
+        return self.bot.db
+
+    @app_commands.command(name="sign", description="[Mod] Sign a driver to a team with a weekly salary.")
+    @app_commands.describe(
+        member="Driver to sign", division="Division", team="Team signing the driver",
+        salary="Weekly salary", override="Approve a salary outside the allowed range",
+    )
+    @app_commands.choices(division=DIVISION_CHOICES)
+    @mod_only()
+    async def sign(
+        self, interaction: discord.Interaction, member: discord.Member,
+        division: app_commands.Choice[int], team: str, salary: int, override: bool = False,
+    ):
+        guild = interaction.guild
+        if salary <= 0:
+            await interaction.response.send_message("Salary must be positive.", ephemeral=True)
+            return
+        team_row = await self.db.get_team(guild.id, team, division.value)
+        if not team_row:
+            await interaction.response.send_message(f"**{team}** doesn't exist in Division {division.value}.", ephemeral=True)
+            return
+        assignment = await self.db.get_division_assignment(guild.id, member.id, division.value)
+        if assignment:
+            await interaction.response.send_message(
+                f"{member.mention} is already signed to {assignment['team_name']} in D{division.value}. "
+                f"Use `/transfer` or `/release` first.",
+                ephemeral=True,
+            )
+            return
+        worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
+        lo, hi = await self.db.salary_range(worth)
+        if worth and not override and not (lo <= salary <= hi):
+            await interaction.response.send_message(
+                f"❌ Salary out of range for {member.mention}.\n"
+                f"Allowed: **{money(lo)}–{money(hi)}** per week. Mods can approve an exception with `override: True`.",
+                ephemeral=True,
+            )
+            return
+        await self.db.assign_division_team(guild.id, member.id, division.value, team, "driver")
+        await self.db.upsert_contract(guild.id, member.id, division.value, salary)
+        emoji = get_team_emoji(guild, team)
+        await self.db.log_economy(
+            guild.id, member.id, "contract",
+            f"Signed to {team} (D{division.value}) at {money(salary)}/week", 0,
+        )
+        await interaction.response.send_message(
+            f"✍️ {emoji} **{member.mention}** signed for **{team}** (D{division.value}) at "
+            f"**{money(salary)}/week** ({money(salary * RACES_PER_SEASON)} per season).\n"
+            f"Range check: {f'{money(lo)}–{money(hi)}/week' if worth else 'no value on file, unrestricted'}"
+            + (" • **override used**" if override and worth else "")
+        )
+
+    @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team for a fee.")
+    @app_commands.describe(
+        member="Driver to transfer", division="Division", new_team="Team buying the driver",
+        fee="Transfer fee (default: driver's market value, paid to the old team)",
+        salary="New weekly salary (keep current if empty)", override="Approve a salary outside the allowed range",
+    )
+    @app_commands.choices(division=DIVISION_CHOICES)
+    @mod_only()
+    async def transfer(
+        self, interaction: discord.Interaction, member: discord.Member,
+        division: app_commands.Choice[int], new_team: str, fee: int = None,
+        salary: int = None, override: bool = False,
+    ):
+        guild = interaction.guild
+        assignment = await self.db.get_division_assignment(guild.id, member.id, division.value)
+        if not assignment:
+            await interaction.response.send_message(
+                f"{member.mention} isn't signed in Division {division.value}.", ephemeral=True
+            )
+            return
+        old_team = assignment["team_name"]
+        if old_team.lower() == new_team.lower():
+            await interaction.response.send_message("Driver is already on that team.", ephemeral=True)
+            return
+        buyer = await self.db.get_team(guild.id, new_team, division.value)
+        if not buyer:
+            await interaction.response.send_message(f"**{new_team}** doesn't exist in Division {division.value}.", ephemeral=True)
+            return
+        worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
+        fee = fee if fee is not None else worth
+        if salary is not None:
+            lo, hi = await self.db.salary_range(worth)
+            if worth and not override and not (lo <= salary <= hi):
+                await interaction.response.send_message(
+                    f"❌ Salary out of range: allowed **{money(lo)}–{money(hi)}** per week.",
+                    ephemeral=True,
+                )
+                return
+        if fee:
+            buyer_balance = await self.db.change_team_balance(guild.id, new_team, division.value, -fee)
+            old_balance = await self.db.change_team_balance(guild.id, old_team, division.value, fee)
+        buyer_emoji = get_team_emoji(guild, new_team)
+        old_emoji = get_team_emoji(guild, old_team)
+        await self.db.assign_division_team(guild.id, member.id, division.value, new_team, assignment["role"])
+        if salary is not None:
+            await self.db.upsert_contract(guild.id, member.id, division.value, salary)
+        new_salary = await self.db.get_weekly_salary(guild.id, member.id, division.value)
+        await self.db.log_economy(
+            guild.id, member.id, "contract",
+            f"Transferred {old_team} -> {new_team} (D{division.value}) for {money(fee)}", 0,
+        )
+        await interaction.response.send_message(
+            f"🔁 {buyer_emoji} **{member.mention}** transfers {old_emoji} **{old_team}** → **{new_team}** (D{division.value}).\n"
+            f"💰 Transfer fee: **{money(fee)}** {new_team} → {old_team}"
+            + (f"\n🏦 {new_team}: {money(buyer_balance)} • {old_team}: {money(old_balance)}" if fee else "")
+            + f"\n✍️ Salary: **{money(new_salary)}/week**"
+        )
+
+    @app_commands.command(name="release", description="[Mod] Release a driver — termination formula applies.")
+    @app_commands.describe(
+        member="Driver to release", division="Division",
+        paid_by="Who breaks the contract and pays the compensation",
+    )
+    @app_commands.choices(
+        division=DIVISION_CHOICES,
+        paid_by=[
+            app_commands.Choice(name="Team releases driver", value="team"),
+            app_commands.Choice(name="Driver quits", value="driver"),
+        ],
+    )
+    @mod_only()
+    async def release(
+        self, interaction: discord.Interaction, member: discord.Member,
+        division: app_commands.Choice[int], paid_by: app_commands.Choice[str] = None,
+    ):
+        guild = interaction.guild
+        season = await self.db.get_active_season(guild.id)
+        assignment = await self.db.get_division_assignment(guild.id, member.id, division.value)
+        if not assignment:
+            await interaction.response.send_message(
+                f"{member.mention} isn't signed in Division {division.value}.", ephemeral=True
+            )
+            return
+        team = assignment["team_name"]
+        worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
+        salary = await self.db.get_weekly_salary(guild.id, member.id, division.value)
+        div_stats = await self.db.get_driver_division_stats(guild.id, member.id, season, division.value)
+        races_left = max(0, RACES_PER_SEASON - int(div_stats.get("race_starts", 0) or 0))
+        remaining = salary * races_left
+        compensation = int((worth + remaining) * 1.2)
+        who = paid_by.value if paid_by else "team"
+        if who == "team":
+            payer, receiver = f"**{team}** (team balance)", f"{member.mention} (personal cash)"
+            new_team = await self.db.change_team_balance(guild.id, team, division.value, -compensation)
+            new_cash = await self.db.change_driver_cash(guild.id, member.id, compensation)
+            detail = f"🏦 {team}: {money(new_team)} • 👤 {member.display_name}: {money(new_cash)}"
+        else:
+            driver_cash = (await self.db.get_driver(guild.id, member.id)) or {}
+            cash = driver_cash.get("cash", 0) if driver_cash else 0
+            if cash < compensation:
+                await interaction.response.send_message(
+                    f"❌ {member.mention} can't afford to break the contract: needs {money(compensation)}, "
+                    f"has {money(cash)}.",
+                    ephemeral=True,
+                )
+                return
+            new_cash = await self.db.change_driver_cash(guild.id, member.id, -compensation)
+            new_team = await self.db.change_team_balance(guild.id, team, division.value, compensation)
+            detail = f"👤 {member.display_name}: {money(new_cash)} • 🏦 {team}: {money(new_team)}"
+        await self.db.delete_division_assignment(guild.id, member.id, division.value)
+        await self.db.delete_contract(guild.id, member.id, division.value)
+        emoji = get_team_emoji(guild, team)
+        await self.db.log_economy(
+            guild.id, member.id, "contract",
+            f"Released from {team} (D{division.value}) — {who} paid {money(compensation)}", 0,
+        )
+        await interaction.response.send_message(
+            f"📄 {emoji} **{member.mention}** released from **{team}** (D{division.value}).\n"
+            f"Breakdown: value {money(worth)} + remaining salary {money(remaining)} "
+            f"({races_left} races × {money(salary)}) + 20% fee = **{money(compensation)}** paid by {payer} → {receiver}.\n{detail}"
+        )
+
+    @app_commands.command(name="setsalary", description="[Mod] Set a driver's weekly salary directly.")
+    @app_commands.describe(member="Driver", division="Division", salary="New weekly salary", override="Approve outside the allowed range")
+    @app_commands.choices(division=DIVISION_CHOICES)
+    @mod_only()
+    async def setsalary(
+        self, interaction: discord.Interaction, member: discord.Member,
+        division: app_commands.Choice[int], salary: int, override: bool = False,
+    ):
+        guild = interaction.guild
+        if salary <= 0:
+            await interaction.response.send_message("Salary must be positive.", ephemeral=True)
+            return
+        assignment = await self.db.get_division_assignment(guild.id, member.id, division.value)
+        if not assignment:
+            await interaction.response.send_message(
+                f"{member.mention} isn't signed in Division {division.value}.", ephemeral=True
+            )
+            return
+        worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
+        lo, hi = await self.db.salary_range(worth)
+        if worth and not override and not (lo <= salary <= hi):
+            await interaction.response.send_message(
+                f"❌ Salary out of range: allowed **{money(lo)}–{money(hi)}** per week.", ephemeral=True
+            )
+            return
+        await self.db.upsert_contract(guild.id, member.id, division.value, salary)
+        await self.db.log_economy(
+            guild.id, member.id, "contract",
+            f"Salary set to {money(salary)}/week (D{division.value})", 0,
+        )
+        await interaction.response.send_message(
+            f"✅ {member.mention}'s D{division.value} salary set to **{money(salary)}/week** "
+            f"({money(salary * RACES_PER_SEASON)} per season)."
+        )
+
+    @app_commands.command(name="contracts", description="View contracts for a division or a driver.")
+    @app_commands.describe(member="Show only this driver's contracts (optional)", division="Division overview (optional)")
+    @app_commands.choices(division=DIVISION_CHOICES)
+    async def contracts(
+        self, interaction: discord.Interaction,
+        member: discord.Member = None, division: app_commands.Choice[int] = None,
+    ):
+        guild = interaction.guild
+        if member:
+            lines = []
+            for div in (1, 2, 3):
+                a = await self.db.get_division_assignment(guild.id, member.id, div)
+                if not a:
+                    continue
+                salary = await self.db.get_weekly_salary(guild.id, member.id, div)
+                worth = await self.db.get_driver_worth(guild.id, member.id, div)
+                lo, hi = await self.db.salary_range(worth or 0)
+                tag = " *(Reserve)*" if a["role"] == "reserve" else ""
+                rng = f" (range {money(lo)}–{money(hi)})" if worth else ""
+                lines.append(f"D{div}: {get_team_emoji(guild, a['team_name'])} **{a['team_name']}{tag}** — {money(salary)}/week{rng}")
+            embed = discord.Embed(
+                title=f"📝 Contracts — {member.display_name}",
+                description="\n".join(lines) or "*Not signed anywhere*",
+                color=discord.Color.blurple(),
+            )
+            await interaction.response.send_message(embed=embed)
+            return
+        div = division.value if division else 1
+        rows = await self.db.list_division_contracts(guild.id, div)
+        team_totals = {}
+        lines = []
+        for r in rows:
+            tag = " *(Res)*" if r["role"] == "reserve" else ""
+            lines.append(f"{get_team_emoji(guild, r['team_name'])} **{r['driver_name'] or r['user_id']}**{tag} — {money(r['weekly_salary'])}/week")
+            team_totals[r["team_name"]] = team_totals.get(r["team_name"], 0) + r["weekly_salary"]
+        embed = discord.Embed(
+            title=f"📝 Contracts — Division {div}",
+            description="\n".join(lines[:40]) or "*No contracts*",
+            color=discord.Color.blurple(),
+        )
+        if team_totals:
+            totals = "\n".join(
+                f"{get_team_emoji(guild, t)} **{t}** — {money(v)}/week" for t, v in sorted(team_totals.items(), key=lambda x: -x[1])
+            )
+            embed.add_field(name="Team wage bills", value=totals, inline=False)
+        await interaction.response.send_message(embed=embed)
+
+
+async def setup(bot: commands.Bot):
+    await bot.add_cog(Contracts(bot))

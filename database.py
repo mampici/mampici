@@ -104,6 +104,25 @@ class Database:
                 )
                 """
             )
+            cursor = await db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contracts'")
+            if await cursor.fetchone():
+                info_cur = await db.execute("PRAGMA table_info(contracts)")
+                existing_cols = {r[1] for r in await info_cur.fetchall()}
+                if "weekly_salary" not in existing_cols:
+                    await db.execute("ALTER TABLE contracts RENAME TO contracts_legacy")
+
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS contracts (
+                    guild_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    division INTEGER NOT NULL,
+                    weekly_salary INTEGER NOT NULL DEFAULT 0,
+                    signed_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    PRIMARY KEY (guild_id, user_id, division)
+                )
+                """
+            )
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS guild_settings (
@@ -146,6 +165,25 @@ class Database:
                     guild_id INTEGER PRIMARY KEY,
                     enforce INTEGER NOT NULL DEFAULT 0
                 )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS licence_fee_config (
+                    guild_id INTEGER PRIMARY KEY,
+                    salary_multiplier INTEGER NOT NULL DEFAULT 2,
+                    penalty_fine INTEGER NOT NULL DEFAULT 250000
+                )
+                """
+            )
+            await db.execute(
+                """
+                INSERT OR IGNORE INTO contracts (guild_id, user_id, division, weekly_salary)
+                SELECT l.guild_id, l.user_id, l.division,
+                       CAST(COALESCE(w.worth, 0) * 0.003 AS INTEGER)
+                FROM division_lineups l
+                LEFT JOIN driver_worth w
+                    ON w.guild_id = l.guild_id AND w.user_id = l.user_id AND w.division = l.division
                 """
             )
             await db.execute(
@@ -650,6 +688,115 @@ class Database:
         current = await self.get_driver_worth(guild_id, user_id, division) or 0
         return await self.set_division_worth(guild_id, user_id, division, current + delta)
 
+    async def salary_range(self, worth: int) -> tuple:
+        """Weekly salary range from driver value: 0.3% to 0.6% of worth, rounded to $1K."""
+        if not worth or worth <= 0:
+            return (0, 0)
+        lo = max(1000, int(round(worth * 0.003 / 1000.0)) * 1000)
+        hi = max(lo, int(round(worth * 0.006 / 1000.0)) * 1000)
+        return (lo, hi)
+
+    async def get_contract(self, guild_id: int, user_id: int, division: int):
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM contracts WHERE guild_id = ? AND user_id = ? AND division = ?",
+                (guild_id, user_id, division),
+            )
+            row = await cursor.fetchone()
+            return dict(row) if row else None
+
+    async def get_weekly_salary(self, guild_id: int, user_id: int, division: int) -> int:
+        contract = await self.get_contract(guild_id, user_id, division)
+        if contract:
+            return contract["weekly_salary"] or 0
+        worth = await self.get_driver_worth(guild_id, user_id, division) or 0
+        return int(worth * 0.003)
+
+    async def upsert_contract(self, guild_id: int, user_id: int, division: int, weekly_salary: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO contracts (guild_id, user_id, division, weekly_salary) VALUES (?, ?, ?, ?)
+                ON CONFLICT(guild_id, user_id, division) DO UPDATE SET
+                    weekly_salary = excluded.weekly_salary, signed_at = datetime('now')
+                """,
+                (guild_id, user_id, division, weekly_salary),
+            )
+            await db.commit()
+
+    async def delete_contract(self, guild_id: int, user_id: int, division: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "DELETE FROM contracts WHERE guild_id = ? AND user_id = ? AND division = ?",
+                (guild_id, user_id, division),
+            )
+            await db.commit()
+
+    async def list_division_contracts(self, guild_id: int, division: int) -> list:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT c.user_id, c.division, c.weekly_salary, l.team_name, l.role, d.driver_name
+                FROM contracts c
+                JOIN division_lineups l ON l.guild_id = c.guild_id AND l.user_id = c.user_id AND l.division = c.division
+                LEFT JOIN drivers d ON d.guild_id = c.guild_id AND d.user_id = c.user_id
+                WHERE c.guild_id = ? AND c.division = ?
+                ORDER BY c.weekly_salary DESC
+                """,
+                (guild_id, division),
+            )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def get_licence_fee_config(self, guild_id: int) -> dict:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT salary_multiplier, penalty_fine FROM licence_fee_config WHERE guild_id = ?", (guild_id,)
+            )
+            row = await cursor.fetchone()
+            if row:
+                return dict(row)
+            await db.execute(
+                "INSERT OR IGNORE INTO licence_fee_config (guild_id, salary_multiplier, penalty_fine) VALUES (?, 2, 250000)",
+                (guild_id,),
+            )
+            await db.commit()
+        return {"salary_multiplier": 2, "penalty_fine": 250000}
+
+    async def set_licence_fee_config(self, guild_id: int, salary_multiplier: int = None, penalty_fine: int = None) -> dict:
+        current = await self.get_licence_fee_config(guild_id)
+        if salary_multiplier is not None:
+            current["salary_multiplier"] = salary_multiplier
+        if penalty_fine is not None:
+            current["penalty_fine"] = penalty_fine
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO licence_fee_config (guild_id, salary_multiplier, penalty_fine) VALUES (?, ?, ?)
+                ON CONFLICT(guild_id) DO UPDATE SET
+                    salary_multiplier = excluded.salary_multiplier, penalty_fine = excluded.penalty_fine
+                """,
+                (guild_id, current["salary_multiplier"], current["penalty_fine"]),
+            )
+            await db.commit()
+        return current
+
+    async def pay_weekly_salaries(self, guild_id: int, division: int) -> list:
+        """Pay one week of salaries: team balance -> driver cash. Allows negative team balance.
+        Returns [(team, driver_name, user_id, salary, new_team_balance, new_driver_cash)]."""
+        contracts = await self.list_division_contracts(guild_id, division)
+        results = []
+        for c in contracts:
+            salary = c["weekly_salary"] or 0
+            team_balance = await self.change_team_balance(guild_id, c["team_name"], division, -salary)
+            driver_cash = await self.change_driver_cash(guild_id, c["user_id"], salary)
+            results.append(
+                (c["team_name"], c["driver_name"] or c["user_id"], c["user_id"], salary, team_balance, driver_cash)
+            )
+        return results
+
     async def set_driver_best_wdc_finish(self, guild_id: int, user_id: int, position: int):
         await self.upsert_driver(guild_id, user_id, best_wdc_finish=position)
 
@@ -686,6 +833,14 @@ class Database:
                 DO UPDATE SET team_name = excluded.team_name, role = excluded.role
                 """,
                 (guild_id, user_id, division, team_name, role),
+            )
+            await db.commit()
+
+    async def delete_division_assignment(self, guild_id: int, user_id: int, division: int):
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "DELETE FROM division_lineups WHERE guild_id = ? AND user_id = ? AND division = ?",
+                (guild_id, user_id, division),
             )
             await db.commit()
 
@@ -1434,9 +1589,20 @@ class Database:
 
     async def calculate_licence_fee(self, guild_id: int, user_id: int, points_season: int) -> dict:
         division, points = await self._licence_division_and_points(guild_id, user_id, points_season)
-        fees = await self.get_licence_fees(guild_id, division)
-        fee = fees["base_fee"] + int(points * fees["per_point"])
-        return {"division": division, "points": points, "base_fee": fees["base_fee"], "per_point": fees["per_point"], "fee": fee}
+        salary = await self.get_weekly_salary(guild_id, user_id, division)
+        cfg = await self.get_licence_fee_config(guild_id)
+        stats = await self.get_driver_season_stats(guild_id, user_id, points_season)
+        penalty_points = stats.get("penalty_points", 0) if stats else 0
+        fee = salary * cfg["salary_multiplier"] + penalty_points * cfg["penalty_fine"]
+        return {
+            "division": division,
+            "points": points,
+            "weekly_salary": salary,
+            "penalty_points": penalty_points,
+            "salary_multiplier": cfg["salary_multiplier"],
+            "penalty_fine": cfg["penalty_fine"],
+            "fee": fee,
+        }
 
     async def open_licence_renewal(self, guild_id: int, season: int, points_season: int) -> list:
         """Create/refresh licence rows for `season` from points scored in `points_season`.

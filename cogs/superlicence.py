@@ -86,7 +86,8 @@ class SuperLicence(commands.Cog):
 
     def fee_text(self, info: dict) -> str:
         return (
-            f"{money(info['base_fee'])} base + {info['points']} pts × {money(info['per_point'])} "
+            f"{money(info['weekly_salary'])}/week × {info['salary_multiplier']} "
+            f"+ {info['penalty_points']} penalty pts × {money(info['penalty_fine'])} "
             f"= **{money(info['fee'])}**"
         )
 
@@ -257,33 +258,54 @@ class SuperLicence(commands.Cog):
             embed.description = "No licences on file yet. Run `/openlicences` first."
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="licencefees", description="View the Super Licence fee rates per division.")
+    @app_commands.command(name="licencefees", description="View the Super Licence fee formula.")
     async def licencefees(self, interaction: discord.Interaction):
-        embed = discord.Embed(title="🪪 Super Licence fee rates", color=discord.Color.gold())
-        for div in (1, 2, 3):
-            fees = await self.db.get_licence_fees(interaction.guild_id, div)
-            example = fees["base_fee"] + 100 * fees["per_point"]
-            embed.add_field(
-                name=f"Division {div}",
-                value=f"Base: {money(fees['base_fee'])}\nPer point: {money(fees['per_point'])}\nExample (100 pts): {money(example)}",
-                inline=True,
-            )
+        cfg = await self.db.get_licence_fee_config(interaction.guild_id)
+        embed = discord.Embed(title="🪪 Super Licence fee formula", color=discord.Color.gold())
+        embed.add_field(
+            name="Formula",
+            value=(
+                f"Fee = weekly salary × **{cfg['salary_multiplier']}** "
+                f"+ penalty points × **{money(cfg['penalty_fine'])}**"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="Example",
+            value=(
+                f"$500K/week, clean: **{money(500_000 * cfg['salary_multiplier'])}**\n"
+                f"$500K/week, 5 penalty points: **{money(500_000 * cfg['salary_multiplier'] + 5 * cfg['penalty_fine'])}**"
+            ),
+            inline=False,
+        )
+        embed.set_footer(text="Salary comes from the driver's contract • /setlicencefee changes the formula")
         enforce = await self.db.get_licence_enforce(interaction.guild_id)
-        embed.set_footer(text=f"Race-entry enforcement: {'ON' if enforce else 'OFF'} (/licencetoggle)")
+        embed.description = f"Race-entry enforcement: {'ON' if enforce else 'OFF'} (/licencetoggle)"
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="setlicencefee", description="[Mod] Set the Super Licence fee rates for a division.")
-    @app_commands.describe(division="Division", base="Fixed annual base fee", per_point="Fee per championship point")
-    @app_commands.choices(division=[app_commands.Choice(name="Division 1", value=1), app_commands.Choice(name="Division 2", value=2), app_commands.Choice(name="Division 3", value=3)])
+    @app_commands.command(name="setlicencefee", description="[Mod] Set the Super Licence fee formula.")
+    @app_commands.describe(
+        salary_multiplier="Fee = weekly salary × this (default 2)",
+        penalty_fine="Extra cost per penalty point (default 250000)",
+    )
     @mod_only()
-    async def setlicencefee(self, interaction: discord.Interaction, division: app_commands.Choice[int], base: int, per_point: int):
-        await self.db.set_licence_fees(interaction.guild_id, division.value, base, per_point)
+    async def setlicencefee(
+        self, interaction: discord.Interaction,
+        salary_multiplier: app_commands.Range[int, 0, 50] = None,
+        penalty_fine: int = None,
+    ):
+        cfg = await self.db.set_licence_fee_config(
+            interaction.guild_id,
+            salary_multiplier=salary_multiplier,
+            penalty_fine=penalty_fine,
+        )
         await self.db.log_economy(
             interaction.guild_id, None, "licence_admin",
-            f"Set D{division.value} licence fees: base {base}, per point {per_point}", 0
+            f"Licence formula set: salary × {cfg['salary_multiplier']} + {cfg['penalty_fine']}/penalty pt", 0
         )
         await interaction.response.send_message(
-            f"✅ Division {division.value} licence fee set to {money(base)} + {money(per_point)} per point.\n"
+            f"✅ Licence fee formula set to: weekly salary × **{cfg['salary_multiplier']}** "
+            f"+ penalty points × **{money(cfg['penalty_fine'])}**.\n"
             f"Run `/recalculatelicences` to apply it to unpaid licences."
         )
 
