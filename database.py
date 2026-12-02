@@ -876,7 +876,7 @@ class Database:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
                 """
-                SELECT c.user_id, c.division, c.weekly_salary, l.team_name, l.role, d.driver_name
+                SELECT c.user_id, c.division, c.weekly_salary, c.duration, l.team_name, l.role, d.driver_name
                 FROM contracts c
                 JOIN division_lineups l ON l.guild_id = c.guild_id AND l.user_id = c.user_id AND l.division = c.division
                 LEFT JOIN drivers d ON d.guild_id = c.guild_id AND d.user_id = c.user_id

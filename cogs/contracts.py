@@ -217,12 +217,19 @@ class Contracts(commands.Cog):
     @sendcontract.autocomplete("team")
     async def sendcontract_team_ac(self, interaction: discord.Interaction, current: str):
         division = getattr(interaction.namespace, "division", None)
-        division = getattr(division, "value", division) or 1
-        rows = await self.db.get_team_leaderboard(interaction.guild_id, division, limit=25)
+        division = getattr(division, "value", division)
+        divisions = (division,) if division else (1, 2, 3)
+        names, seen = [], set()
+        for div in divisions:
+            rows = await self.db.get_team_leaderboard(interaction.guild_id, div, limit=25)
+            for name, _balance in rows:
+                if name not in seen:
+                    seen.add(name)
+                    names.append(name)
         current = (current or "").lower()
         return [
             app_commands.Choice(name=name, value=name)
-            for name, _balance in rows
+            for name in names
             if current in name.lower()
         ][:25]
 
@@ -389,24 +396,45 @@ class Contracts(commands.Cog):
             )
             await interaction.response.send_message(embed=embed)
             return
-        div = division.value if division else 1
-        rows = await self.db.list_division_contracts(guild.id, div)
-        team_totals = {}
-        lines = []
-        for r in rows:
-            tag = " *(Res)*" if r["role"] == "reserve" else ""
-            lines.append(f"{get_team_emoji(guild, r['team_name'])} **{r['driver_name'] or r['user_id']}**{tag} — {money(r['weekly_salary'])}/week")
-            team_totals[r["team_name"]] = team_totals.get(r["team_name"], 0) + r["weekly_salary"]
-        embed = discord.Embed(
-            title=f"📝 Contracts — Division {div}",
-            description="\n".join(lines[:40]) or "*No contracts*",
-            color=discord.Color.blurple(),
-        )
-        if team_totals:
-            totals = "\n".join(
-                f"{get_team_emoji(guild, t)} **{t}** — {money(v)}/week" for t, v in sorted(team_totals.items(), key=lambda x: -x[1])
+        if division:
+            div = division.value
+            rows = await self.db.list_division_contracts(guild.id, div)
+            team_totals = {}
+            lines = []
+            for r in rows:
+                tag = " *(Res)*" if r["role"] == "reserve" else ""
+                lines.append(
+                    f"{get_team_emoji(guild, r['team_name'])} **{r['driver_name'] or r['user_id']}**{tag} — "
+                    f"{money(r['weekly_salary'])}/week, {r['duration'] or 1} season(s)"
+                )
+                team_totals[r["team_name"]] = team_totals.get(r["team_name"], 0) + r["weekly_salary"]
+            embed = discord.Embed(
+                title=f"📝 Contracts — Division {div}",
+                description="\n".join(lines[:40]) or "*No contracts*",
+                color=discord.Color.blurple(),
             )
-            embed.add_field(name="Team wage bills", value=totals, inline=False)
+            if team_totals:
+                totals = "\n".join(
+                    f"{get_team_emoji(guild, t)} **{t}** — {money(v)}/week" for t, v in sorted(team_totals.items(), key=lambda x: -x[1])
+                )
+                embed.add_field(name="Team wage bills", value=totals, inline=False)
+            await interaction.response.send_message(embed=embed)
+            return
+        embed = discord.Embed(title="📝 Active contracts", color=discord.Color.blurple())
+        total = 0
+        for div in (1, 2, 3):
+            rows = await self.db.list_division_contracts(guild.id, div)
+            total += len(rows)
+            lines = [
+                f"{get_team_emoji(guild, r['team_name'])} **{r['driver_name'] or r['user_id']}** — "
+                f"{r['team_name']}, {money(r['weekly_salary'])}/week, {r['duration'] or 1} season(s)"
+                for r in rows
+            ]
+            value = "\n".join(lines[:30]) if lines else "*No contracts yet*"
+            while len(value) > 1000:
+                value = value[:value.rfind("\n", 0, 1000)]
+            embed.add_field(name=f"Division {div} ({len(rows)})", value=value or "*No contracts yet*", inline=False)
+        embed.set_footer(text=f"{total} active contract(s) — /contracts division:N for wage bills")
         await interaction.response.send_message(embed=embed)
 
 
