@@ -38,10 +38,12 @@ class ContractOfferView(ui.View):
     def terms_text(self) -> str:
         o = self.offer
         weekly = o["salary"] // RACES_PER_SEASON
+        role = "Reserve" if o.get("role") == "reserve" else "Driver"
         return (
             f"**Team:** {o['team']}\n"
             f"**Division:** D{o['division']}\n"
             f"**Driver:** {o['driver'].mention}\n"
+            f"**Role:** {role}\n"
             f"**Duration:** {o['duration']} season(s) ({o['duration'] * RACES_PER_SEASON} races)\n"
             f"**Annual salary:** {money(o['salary'])} (paid weekly — {money(weekly)}/race week)\n"
             f"**Signing bonus:** {money(o['signing_bonus'])}\n"
@@ -69,14 +71,16 @@ class ContractOfferView(ui.View):
         o = self.offer
         guild = interaction.guild
         assignment = await self.cog.db.get_division_assignment(guild.id, o["driver"].id, o["division"])
-        if assignment:
+        if assignment and assignment["team_name"].lower() != o["team"].lower():
             await self._finish(
                 interaction,
-                f"❌ Void — {o['driver'].mention} already signed for **{assignment['team_name']}**.",
+                f"❌ Void — {o['driver'].mention} is still signed for **{assignment['team_name']}**. "
+                f"Use `/transfer` or `/release` first.",
                 discord.Color.red(),
             )
             return
-        await self.cog.db.assign_division_team(guild.id, o["driver"].id, o["division"], o["team"], "driver")
+        role = o.get("role") or "driver"
+        await self.cog.db.assign_division_team(guild.id, o["driver"].id, o["division"], o["team"], role)
         await self.cog.db.upsert_contract(
             guild.id, o["driver"].id, o["division"], o["salary"] // RACES_PER_SEASON,
             signing_bonus=o["signing_bonus"], win_bonus=o["win_bonus"],
@@ -149,17 +153,25 @@ class Contracts(commands.Cog):
         team="Team offering the contract", division="Division", driver="Driver receiving the offer",
         salary="Annual salary (paid weekly across the 17 race weeks)",
         duration="Contract length in seasons",
+        role="Seat the contract is for (Driver or Reserve)",
         signing_bonus="One-off bonus paid at signing (default 0)",
         win_bonus="Bonus for a P1 finish (default 0)",
         podium_bonus="Bonus for a P2/P3 finish (default 0)",
         pole_bonus="Bonus for qualifying P1 (default 0)",
         termination_fee="Fixed compensation if the contract is broken (default: value + remaining salary + 20%)",
     )
-    @app_commands.choices(division=DIVISION_CHOICES)
+    @app_commands.choices(
+        division=DIVISION_CHOICES,
+        role=[
+            app_commands.Choice(name="Driver", value="driver"),
+            app_commands.Choice(name="Reserve", value="reserve"),
+        ],
+    )
     async def sendcontract(
         self, interaction: discord.Interaction,
         team: str, division: app_commands.Choice[int], driver: discord.Member,
-        salary: int, duration: int = 1, signing_bonus: int = 0, win_bonus: int = 0,
+        salary: int, duration: int = 1, role: app_commands.Choice[str] = None,
+        signing_bonus: int = 0, win_bonus: int = 0,
         podium_bonus: int = 0, pole_bonus: int = 0, termination_fee: int = 0,
     ):
         guild = interaction.guild
@@ -189,15 +201,17 @@ class Contracts(commands.Cog):
                 )
                 return
         assignment = await self.db.get_division_assignment(guild.id, driver.id, division.value)
-        if assignment:
+        if assignment and assignment["team_name"].lower() != team.lower():
             await interaction.response.send_message(
-                f"{driver.mention} is already signed to {assignment['team_name']} in D{division.value}.",
+                f"{driver.mention} is signed to {assignment['team_name']} in D{division.value}. "
+                f"Use `/transfer` or `/release` first.",
                 ephemeral=True,
             )
             return
         offer = {
             "team": team, "division": division.value, "driver": driver, "salary": salary,
-            "duration": duration, "signing_bonus": signing_bonus, "win_bonus": win_bonus,
+            "duration": duration, "role": role.value if role else "driver",
+            "signing_bonus": signing_bonus, "win_bonus": win_bonus,
             "podium_bonus": podium_bonus, "pole_bonus": pole_bonus,
             "termination_fee": termination_fee,
         }
@@ -232,6 +246,80 @@ class Contracts(commands.Cog):
             for name in names
             if current in name.lower()
         ][:25]
+
+    @app_commands.command(name="contractall", description="[Mod] Send contract offers to every driver in a division's lineup.")
+    @app_commands.describe(
+        division="Division to contract",
+        duration="Contract length in seasons (default 1)",
+        use_range="Salary each driver's offer at the bracket minimum (% of their value, default on)",
+    )
+    @app_commands.choices(division=DIVISION_CHOICES)
+    @mod_only()
+    async def contractall(
+        self, interaction: discord.Interaction,
+        division: app_commands.Choice[int], duration: int = 1,
+        use_range: bool = True,
+    ):
+        guild = interaction.guild
+        if not 1 <= duration <= 5:
+            await interaction.response.send_message("Duration must be between 1 and 5 seasons.", ephemeral=True)
+            return
+        lineup = await self.db.get_division_lineup(guild.id, division.value)
+        lineup = [r for r in lineup if r["user_id"] and r["user_id"] > 0]
+        if not lineup:
+            await interaction.response.send_message(f"No drivers in the Division {division.value} lineup.", ephemeral=True)
+            return
+        await interaction.response.defer()
+        cfg = await self.db.get_salary_range_config(guild.id)
+        sent, skipped = 0, []
+        for row in lineup:
+            uid = row["user_id"]
+            if await self.db.get_contract(guild.id, uid, division.value):
+                skipped.append(f"{row['driver_name'] or uid} (already has a contract)")
+                continue
+            member = guild.get_member(uid)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(uid)
+                except discord.HTTPException:
+                    skipped.append(f"{row['driver_name'] or uid} (not on the server)")
+                    continue
+            worth = await self.db.get_driver_worth(guild.id, uid, division.value) or 0
+            if use_range and worth:
+                weekly = max(1000, int(round(worth * cfg["min_pct"] / 100 / 1000.0)) * 1000)
+            else:
+                weekly = 1000
+            offer = {
+                "team": row["team_name"], "division": division.value, "driver": member,
+                "salary": weekly * RACES_PER_SEASON, "duration": duration,
+                "role": row["role"] or "driver", "signing_bonus": 0, "win_bonus": 0,
+                "podium_bonus": 0, "pole_bonus": 0, "termination_fee": 0,
+            }
+            embed = discord.Embed(
+                title=f"📄 Division {division.value} Contract — {row['team_name']}",
+                description=ContractOfferView(self, offer).terms_text(),
+                color=discord.Color.blurple(),
+            )
+            embed.set_footer(text=f"Season offer from {interaction.user.display_name} — waiting for the driver's answer")
+            view = ContractOfferView(self, offer)
+            try:
+                view.message = await interaction.followup.send(
+                    content=member.mention, embed=embed, view=view,
+                    allowed_mentions=discord.AllowedMentions(users=True), wait=True,
+                )
+                sent += 1
+            except discord.HTTPException:
+                skipped.append(f"{row['driver_name'] or uid} (couldn't DM/message)")
+        note = (
+            f"\nDefault salary: bracket minimum {cfg['min_pct']:g}% of each driver's value per week — "
+            "adjust individual drivers with a new `/sendcontract` for their team."
+            if use_range else ""
+        )
+        skip_text = ("\n".join(f"• {s}" for s in skipped[:15]) + (f"\n• … and {len(skipped) - 15} more" if len(skipped) > 15 else "")) if skipped else ""
+        await interaction.followup.send(
+            f"📬 Sent **{sent}** contract offer(s) for Division {division.value} "
+            f"({duration} season(s) each).{note}" + (f"\n**Skipped:**\n{skip_text}" if skip_text else "")
+        )
 
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team for a fee.")
     @app_commands.describe(
