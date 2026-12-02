@@ -123,6 +123,7 @@ class Database:
                     podium_bonus INTEGER NOT NULL DEFAULT 0,
                     pole_bonus INTEGER NOT NULL DEFAULT 0,
                     termination_fee INTEGER NOT NULL DEFAULT 0,
+                    duration INTEGER NOT NULL DEFAULT 1,
                     signed_at TEXT NOT NULL DEFAULT (datetime('now')),
                     PRIMARY KEY (guild_id, user_id, division)
                 )
@@ -418,6 +419,7 @@ class Database:
                     "podium_bonus": "INTEGER NOT NULL DEFAULT 0",
                     "pole_bonus": "INTEGER NOT NULL DEFAULT 0",
                     "termination_fee": "INTEGER NOT NULL DEFAULT 0",
+                    "duration": "INTEGER NOT NULL DEFAULT 1",
                 },
             )
             await self._add_missing_columns(
@@ -770,10 +772,10 @@ class Database:
     async def upsert_contract(
         self, guild_id: int, user_id: int, division: int, weekly_salary: int,
         signing_bonus: int = None, win_bonus: int = None, podium_bonus: int = None,
-        pole_bonus: int = None, termination_fee: int = None,
+        pole_bonus: int = None, termination_fee: int = None, duration: int = None,
     ):
-        """Writes the contract. Bonus arguments left as None keep their current stored value
-        (or 0 for a brand new contract), so /setsalary and /transfer never wipe the bonuses."""
+        """Writes the contract. Arguments left as None keep their current stored value
+        (or their default for a brand new contract), so /transfer never wipes the terms."""
         async with aiosqlite.connect(self.path) as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
@@ -788,11 +790,12 @@ class Database:
                 "podium_bonus": current.get("podium_bonus") or 0,
                 "pole_bonus": current.get("pole_bonus") or 0,
                 "termination_fee": current.get("termination_fee") or 0,
+                "duration": current.get("duration") or 1,
             }
             for key, val in (
                 ("signing_bonus", signing_bonus), ("win_bonus", win_bonus),
                 ("podium_bonus", podium_bonus), ("pole_bonus", pole_bonus),
-                ("termination_fee", termination_fee),
+                ("termination_fee", termination_fee), ("duration", duration),
             ):
                 if val is not None:
                     values[key] = val
@@ -800,18 +803,18 @@ class Database:
                 """
                 INSERT INTO contracts (
                     guild_id, user_id, division, weekly_salary, signing_bonus,
-                    win_bonus, podium_bonus, pole_bonus, termination_fee
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    win_bonus, podium_bonus, pole_bonus, termination_fee, duration
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id, user_id, division) DO UPDATE SET
                     weekly_salary = excluded.weekly_salary, signed_at = datetime('now'),
                     signing_bonus = excluded.signing_bonus, win_bonus = excluded.win_bonus,
                     podium_bonus = excluded.podium_bonus, pole_bonus = excluded.pole_bonus,
-                    termination_fee = excluded.termination_fee
+                    termination_fee = excluded.termination_fee, duration = excluded.duration
                 """,
                 (
                     guild_id, user_id, division, weekly_salary, values["signing_bonus"],
                     values["win_bonus"], values["podium_bonus"], values["pole_bonus"],
-                    values["termination_fee"],
+                    values["termination_fee"], values["duration"],
                 ),
             )
             await db.commit()
