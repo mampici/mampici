@@ -102,12 +102,18 @@ class SuperLicence(commands.Cog):
             color=discord.Color.gold(),
         )
         if lic:
-            status = "🏅 Exempt" if lic["exempt"] else LICENCE_STATUS_LABEL.get(lic["status"], lic["status"])
-            embed.add_field(name="Status", value=status, inline=True)
-            embed.add_field(name="Season", value=f"Season {lic['season']}", inline=True)
-            embed.add_field(name="Division", value=f"D{lic['division']}" if lic["division"] else "N/A", inline=True)
-            embed.add_field(name="Points (last season)", value=str(lic["points"]), inline=True)
-            embed.add_field(name="Renewal fee", value=money(lic["fee"]), inline=True)
+            if lic["division"] and lic["division"] >= 3:
+                embed.add_field(name="Status", value="➖ N/A — D3 requires no licence", inline=True)
+                embed.add_field(name="Season", value=f"Season {lic['season']}", inline=True)
+                embed.add_field(name="Division", value=f"D{lic['division']}", inline=True)
+                embed.add_field(name="Renewal fee", value="N/A", inline=True)
+            else:
+                status = "🏅 Exempt" if lic["exempt"] else LICENCE_STATUS_LABEL.get(lic["status"], lic["status"])
+                embed.add_field(name="Status", value=status, inline=True)
+                embed.add_field(name="Season", value=f"Season {lic['season']}", inline=True)
+                embed.add_field(name="Division", value=f"D{lic['division']}" if lic["division"] else "N/A", inline=True)
+                embed.add_field(name="Points (last season)", value=str(lic["points"]), inline=True)
+                embed.add_field(name="Renewal fee", value=money(lic["fee"]), inline=True)
             paid = lic["paid_at"][:10] if lic["paid_at"] else "—"
             embed.add_field(name="Paid on", value=paid, inline=True)
         else:
@@ -242,7 +248,11 @@ class SuperLicence(commands.Cog):
             group = [r for r in rows if r["status"] == key and not r["exempt"]]
             if not group:
                 continue
-            texts = [f"**{r.get('driver_name') or r['user_id']}** (D{r['division']}) — {money(r['fee'])}" for r in group[:25]]
+            texts = [
+                f"**{r.get('driver_name') or r['user_id']}** (D{r['division']}) — "
+                + ("N/A" if r["division"] and r["division"] >= 3 else money(r["fee"]))
+                for r in group[:25]
+            ]
             for i, chunk in enumerate(chunk_lines(texts)):
                 embed.add_field(name=label if i == 0 else f"{label} (cont.)", value=chunk, inline=True)
             if len(group) > 25:

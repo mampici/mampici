@@ -31,13 +31,13 @@ class Contracts(commands.Cog):
     @app_commands.command(name="sign", description="[Mod] Sign a driver to a team with a weekly salary.")
     @app_commands.describe(
         member="Driver to sign", division="Division", team="Team signing the driver",
-        salary="Weekly salary", override="Approve a salary outside the allowed range",
+        salary="Weekly salary (your choice — /salaryrange shows the recommended range)",
     )
     @app_commands.choices(division=DIVISION_CHOICES)
     @mod_only()
     async def sign(
         self, interaction: discord.Interaction, member: discord.Member,
-        division: app_commands.Choice[int], team: str, salary: int, override: bool = False,
+        division: app_commands.Choice[int], team: str, salary: int,
     ):
         guild = interaction.guild
         if salary <= 0:
@@ -55,15 +55,6 @@ class Contracts(commands.Cog):
                 ephemeral=True,
             )
             return
-        worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
-        lo, hi = await self.db.salary_range(worth)
-        if worth and not override and not (lo <= salary <= hi):
-            await interaction.response.send_message(
-                f"❌ Salary out of range for {member.mention}.\n"
-                f"Allowed: **{money(lo)}–{money(hi)}** per week. Mods can approve an exception with `override: True`.",
-                ephemeral=True,
-            )
-            return
         await self.db.assign_division_team(guild.id, member.id, division.value, team, "driver")
         await self.db.upsert_contract(guild.id, member.id, division.value, salary)
         emoji = get_team_emoji(guild, team)
@@ -71,25 +62,27 @@ class Contracts(commands.Cog):
             guild.id, member.id, "contract",
             f"Signed to {team} (D{division.value}) at {money(salary)}/week", 0,
         )
+        worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
+        lo, hi = await self.db.salary_range(guild.id, worth)
         await interaction.response.send_message(
             f"✍️ {emoji} **{member.mention}** signed for **{team}** (D{division.value}) at "
             f"**{money(salary)}/week** ({money(salary * RACES_PER_SEASON)} per season).\n"
-            f"Range check: {f'{money(lo)}–{money(hi)}/week' if worth else 'no value on file, unrestricted'}"
-            + (" • **override used**" if override and worth else "")
+            f"Recommended range: {f'{money(lo)}–{money(hi)}/week' if worth else 'no value on file'}"
+            + ("" if not worth or lo <= salary <= hi else " ⚠️ *outside recommended range*")
         )
 
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team for a fee.")
     @app_commands.describe(
         member="Driver to transfer", division="Division", new_team="Team buying the driver",
         fee="Transfer fee (default: driver's market value, paid to the old team)",
-        salary="New weekly salary (keep current if empty)", override="Approve a salary outside the allowed range",
+        salary="New weekly salary (keep current if empty)",
     )
     @app_commands.choices(division=DIVISION_CHOICES)
     @mod_only()
     async def transfer(
         self, interaction: discord.Interaction, member: discord.Member,
         division: app_commands.Choice[int], new_team: str, fee: int = None,
-        salary: int = None, override: bool = False,
+        salary: int = None,
     ):
         guild = interaction.guild
         assignment = await self.db.get_division_assignment(guild.id, member.id, division.value)
@@ -108,14 +101,6 @@ class Contracts(commands.Cog):
             return
         worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
         fee = fee if fee is not None else worth
-        if salary is not None:
-            lo, hi = await self.db.salary_range(worth)
-            if worth and not override and not (lo <= salary <= hi):
-                await interaction.response.send_message(
-                    f"❌ Salary out of range: allowed **{money(lo)}–{money(hi)}** per week.",
-                    ephemeral=True,
-                )
-                return
         if fee:
             buyer_balance = await self.db.change_team_balance(guild.id, new_team, division.value, -fee)
             old_balance = await self.db.change_team_balance(guild.id, old_team, division.value, fee)
@@ -201,12 +186,12 @@ class Contracts(commands.Cog):
         )
 
     @app_commands.command(name="setsalary", description="[Mod] Set a driver's weekly salary directly.")
-    @app_commands.describe(member="Driver", division="Division", salary="New weekly salary", override="Approve outside the allowed range")
+    @app_commands.describe(member="Driver", division="Division", salary="New weekly salary (your choice)")
     @app_commands.choices(division=DIVISION_CHOICES)
     @mod_only()
     async def setsalary(
         self, interaction: discord.Interaction, member: discord.Member,
-        division: app_commands.Choice[int], salary: int, override: bool = False,
+        division: app_commands.Choice[int], salary: int,
     ):
         guild = interaction.guild
         if salary <= 0:
@@ -218,21 +203,65 @@ class Contracts(commands.Cog):
                 f"{member.mention} isn't signed in Division {division.value}.", ephemeral=True
             )
             return
-        worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
-        lo, hi = await self.db.salary_range(worth)
-        if worth and not override and not (lo <= salary <= hi):
-            await interaction.response.send_message(
-                f"❌ Salary out of range: allowed **{money(lo)}–{money(hi)}** per week.", ephemeral=True
-            )
-            return
         await self.db.upsert_contract(guild.id, member.id, division.value, salary)
         await self.db.log_economy(
             guild.id, member.id, "contract",
             f"Salary set to {money(salary)}/week (D{division.value})", 0,
         )
+        worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
+        lo, hi = await self.db.salary_range(guild.id, worth)
+        mark = "" if not worth or lo <= salary <= hi else " ⚠️ *outside recommended range*"
         await interaction.response.send_message(
             f"✅ {member.mention}'s D{division.value} salary set to **{money(salary)}/week** "
-            f"({money(salary * RACES_PER_SEASON)} per season)."
+            f"({money(salary * RACES_PER_SEASON)} per season).{mark}"
+        )
+
+    @app_commands.command(name="salaryrange", description="Show the recommended weekly salary range for a driver's value.")
+    @app_commands.describe(member="Driver to check", division="Division of the value", value="Or check a raw value instead of a driver")
+    @app_commands.choices(division=DIVISION_CHOICES)
+    async def salaryrange(
+        self, interaction: discord.Interaction,
+        member: discord.Member = None, division: app_commands.Choice[int] = None, value: int = None,
+    ):
+        guild = interaction.guild
+        cfg = await self.db.get_salary_range_config(guild.id)
+        if value is not None:
+            worth = value
+            who = f"a driver worth {money(worth)}"
+        elif member is not None:
+            div = division.value if division else 1
+            worth = await self.db.get_driver_worth(guild.id, member.id, div) or 0
+            who = f"{member.display_name} (D{div}, value {money(worth) if worth else 'not set'})"
+        else:
+            await interaction.response.send_message(
+                f"📋 Salary range rule: **{cfg['min_pct']:g}%–{cfg['max_pct']:g}% of driver value per week.**\n"
+                f"Use with `member:` or `value:` for concrete numbers. Mods: `/setsalaryrange` to change it."
+            )
+            return
+        lo, hi = await self.db.salary_range(guild.id, worth)
+        if not worth:
+            await interaction.response.send_message(
+                f"⚠️ No value on file for {who} — salary unrestricted. Set their value with `/adddriverworth` first.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"💵 Recommended weekly salary for **{who}**: **{money(lo)}–{money(hi)}/week**\n"
+            f"(rule: {cfg['min_pct']:g}%–{cfg['max_pct']:g}% of value • season: {money(lo * RACES_PER_SEASON)}–{money(hi * RACES_PER_SEASON)})"
+        )
+
+    @app_commands.command(name="setsalaryrange", description="[Mod] Set the salary range rule (percent of driver value per week).")
+    @app_commands.describe(min_pct="Minimum percent of value per week (e.g. 0.3)", max_pct="Maximum percent of value per week (e.g. 0.6)")
+    @mod_only()
+    async def setsalaryrange(self, interaction: discord.Interaction, min_pct: float, max_pct: float):
+        if not (0 < min_pct <= max_pct <= 100):
+            await interaction.response.send_message("Need 0 < min ≤ max ≤ 100.", ephemeral=True)
+            return
+        cfg = await self.db.set_salary_range_config(interaction.guild_id, min_pct, max_pct)
+        example_lo, example_hi = await self.db.salary_range(interaction.guild_id, 50_000_000)
+        await interaction.response.send_message(
+            f"✅ Salary rule set to **{cfg['min_pct']:g}%–{cfg['max_pct']:g}% of value per week**.\n"
+            f"Example: a $50M driver → {money(example_lo)}–{money(example_hi)}/week."
         )
 
     @app_commands.command(name="contracts", description="View contracts for a division or a driver.")
