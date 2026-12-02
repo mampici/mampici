@@ -191,14 +191,18 @@ class Database:
                 )
                 """
             )
+            # A contract only exists once a real signing was logged — this clears the old
+            # auto-filled rows that guessed a salary from driver worth.
             await db.execute(
                 """
-                INSERT OR IGNORE INTO contracts (guild_id, user_id, division, weekly_salary)
-                SELECT l.guild_id, l.user_id, l.division,
-                       CAST(COALESCE(w.worth, 0) * 0.003 AS INTEGER)
-                FROM division_lineups l
-                LEFT JOIN driver_worth w
-                    ON w.guild_id = l.guild_id AND w.user_id = l.user_id AND w.division = l.division
+                DELETE FROM contracts
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM economy_log e
+                    WHERE e.guild_id = contracts.guild_id
+                      AND e.user_id = contracts.user_id
+                      AND e.type = 'contract'
+                      AND e.description LIKE '%(D' || contracts.division || ')%'
+                )
                 """
             )
             await db.execute(
@@ -764,10 +768,7 @@ class Database:
 
     async def get_weekly_salary(self, guild_id: int, user_id: int, division: int) -> int:
         contract = await self.get_contract(guild_id, user_id, division)
-        if contract:
-            return contract["weekly_salary"] or 0
-        worth = await self.get_driver_worth(guild_id, user_id, division) or 0
-        return int(worth * 0.003)
+        return (contract["weekly_salary"] or 0) if contract else 0
 
     async def upsert_contract(
         self, guild_id: int, user_id: int, division: int, weekly_salary: int,

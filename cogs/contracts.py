@@ -214,6 +214,18 @@ class Contracts(commands.Cog):
         )
         view.message = await interaction.original_response()
 
+    @sendcontract.autocomplete("team")
+    async def sendcontract_team_ac(self, interaction: discord.Interaction, current: str):
+        division = getattr(interaction.namespace, "division", None)
+        division = getattr(division, "value", division) or 1
+        rows = await self.db.get_team_leaderboard(interaction.guild_id, division, limit=25)
+        current = (current or "").lower()
+        return [
+            app_commands.Choice(name=r["name"], value=r["name"])
+            for r in rows
+            if current in r["name"].lower()
+        ][:25]
+
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team for a fee.")
     @app_commands.describe(
         member="Driver to transfer", division="Division", new_team="Team buying the driver",
