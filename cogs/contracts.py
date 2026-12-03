@@ -359,7 +359,7 @@ class Contracts(commands.Cog):
             + f"\n✍️ Salary: **{money(new_salary)}/week** ({money(new_salary * RACES_PER_SEASON)}/season)"
         )
 
-    @app_commands.command(name="terminate", description="[Mod] Terminate a driver's contract — termination fee or formula applies.")
+    @app_commands.command(name="terminate", description="[Mod] Terminate a driver's contract — real-life rules: team pays owed salary, quitting driver pays the fee.")
     @app_commands.describe(
         member="Driver to release", division="Division",
         paid_by="Who breaks the contract and pays the compensation",
@@ -392,16 +392,27 @@ class Contracts(commands.Cog):
         races_left = max(0, RACES_PER_SEASON - int(div_stats.get("race_starts", 0) or 0))
         remaining = salary * races_left
         contract_fee = (contract.get("termination_fee") or 0) if contract else 0
-        if contract_fee > 0:
-            compensation = contract_fee
-            breakdown = f"Contract termination fee: **{money(compensation)}**"
-        else:
-            compensation = int((worth + remaining) * 1.2)
-            breakdown = (
-                f"Breakdown: value {money(worth)} + remaining salary {money(remaining)} "
-                f"({races_left} races × {money(salary)}) + 20% fee = **{money(compensation)}**"
-            )
         who = paid_by.value if paid_by else "team"
+        if who == "team":
+            # Real-life rule: a team cutting a driver owes him what the contract
+            # still guarantees — his remaining salary. No fee, no windfall.
+            compensation = remaining
+            breakdown = (
+                f"Owed by the team: remaining salary **{money(remaining)}** "
+                f"({races_left} races × {money(salary)})"
+            )
+        else:
+            # Real-life rule: a driver breaking his contract pays damages —
+            # the contract's termination fee, or the buyout formula if none was set.
+            if contract_fee > 0:
+                compensation = contract_fee
+                breakdown = f"Contract termination fee: **{money(compensation)}**"
+            else:
+                compensation = int((worth + remaining) * 1.2)
+                breakdown = (
+                    f"Breakdown: value {money(worth)} + remaining salary {money(remaining)} "
+                    f"({races_left} races × {money(salary)}) + 20% fee = **{money(compensation)}**"
+                )
         if who == "team":
             payer, receiver = f"**{team}** (team balance)", f"{member.mention} (personal cash)"
             new_team = await self.db.change_team_balance(guild.id, team, division.value, -compensation)
