@@ -56,24 +56,49 @@ class TeamEconomy(commands.Cog):
             if current in name.lower()
         ][:25]
 
-    @app_commands.command(name="setcosts", description="[Mod] Set a team's weekly funding and running costs.")
+    SETTING_CHOICES = [
+        app_commands.Choice(name="Funding (team receives)", value="funding"),
+        app_commands.Choice(name="Running cost (team pays)", value="running"),
+        app_commands.Choice(name="Reserve cost (per reserve driver)", value="reserve"),
+    ]
+
+    async def _finance_summary(self, guild_id: int, div: int, team_name: str) -> str:
+        entries = await self.db.list_team_finance_entries(guild_id, div, team_name)
+        funding = [e for e in entries if e["kind"] == "funding"]
+        costs = [e for e in entries if e["kind"] == "cost"]
+        parts = []
+        if funding:
+            parts.append("\U0001F4B5 Gets: " + " \u2022 ".join(
+                f"{e['label']} {money(e['weekly_amount'])}" for e in funding
+            ))
+        if costs:
+            parts.append("\U0001F3EF\uFE0F Pays: " + " \u2022 ".join(
+                f"{e['label']} {money(e['weekly_amount'])}"
+                + (" per reserve" if e["per_reserve"] else "")
+                for e in costs
+            ))
+        return "\n".join(parts) if parts else "*Nothing configured yet \u2014 team pays and receives $0.*"
+
+    @app_commands.command(name="setcosts", description="[Mod] Add a weekly funding or cost entry for a team. Use labels to add several.")
     @app_commands.describe(
         division="Division of the team",
         team="Team to configure",
-        funding="Weekly money the team RECEIVES (optional)",
-        running="Weekly running cost the team PAYS (optional)",
-        reserve="Weekly cost per reserve driver the team PAYS (optional)",
+        setting="What you are setting",
+        label="Name of the entry, e.g. Sponsor deal, Prize money, Travel (required for funding/cost)",
+        amount="Weekly amount (leave out if removing)",
+        remove="Remove this entry instead of setting it",
     )
-    @app_commands.choices(division=DIVISION_CHOICES)
+    @app_commands.choices(division=DIVISION_CHOICES, setting=SETTING_CHOICES)
     @app_commands.autocomplete(team=setcosts_team_ac)
     @mod_only()
     async def setcosts(
         self, interaction: discord.Interaction,
         division: app_commands.Choice[int],
         team: str,
-        funding: int = None,
-        running: int = None,
-        reserve: int = None,
+        setting: app_commands.Choice[str],
+        label: str = None,
+        amount: int = None,
+        remove: bool = False,
     ):
         team_row = await self.db.get_team(interaction.guild_id, team, division.value)
         if not team_row:
@@ -81,27 +106,54 @@ class TeamEconomy(commands.Cog):
                 f"**{team}** doesn't exist in Division {division.value}.", ephemeral=True
             )
             return
-        if all(v is None for v in (funding, running, reserve)):
-            await interaction.response.send_message("Give at least one of funding / running / reserve.", ephemeral=True)
+        kind = "funding" if setting.value == "funding" else "cost"
+        emoji = get_team_emoji(interaction.guild, team_row["name"])
+        if setting.value == "reserve":
+            kind = "cost"
+            label = "Reserve drivers"
+        elif label:
+            label = label.strip()[:60]
+        else:
+            await interaction.response.send_message(
+                "Give the entry a name (label), e.g. `Sponsor deal`, `Prize money`, `Travel`.",
+                ephemeral=True,
+            )
             return
-        if any(v is not None and v < 0 for v in (funding, running, reserve)):
-            await interaction.response.send_message("Values can't be negative.", ephemeral=True)
+        if remove:
+            removed = await self.db.remove_team_finance_entry(
+                interaction.guild_id, division.value, team_row["name"], kind, label
+            )
+            if not removed:
+                await interaction.response.send_message(
+                    f"No **{label}** entry found for {emoji} **{team_row['name']}**.", ephemeral=True
+                )
+                return
+            await self.db.log_economy(
+                interaction.guild_id, None, "economy_admin",
+                f"D{division.value} {team_row['name']} removed {kind} '{label}'",
+            )
+            summary = await self._finance_summary(interaction.guild_id, division.value, team_row["name"])
+            await interaction.response.send_message(
+                f"\U0001F5D1\uFE0F {emoji} **{team_row['name']}** \u2014 removed **{label}**.\n{summary}"
+            )
             return
-        fin = await self.db.set_team_finance(
+        if amount is None:
+            await interaction.response.send_message("Give an amount, or set remove:True to delete an entry.", ephemeral=True)
+            return
+        if amount < 0:
+            await interaction.response.send_message("Amount can't be negative.", ephemeral=True)
+            return
+        await self.db.set_team_finance_entry(
             interaction.guild_id, division.value, team_row["name"],
-            weekly_funding=funding, weekly_running=running, weekly_reserve=reserve,
+            kind, label, amount, per_reserve=(setting.value == "reserve"),
         )
         await self.db.log_economy(
             interaction.guild_id, None, "economy_admin",
-            f"D{division.value} {team_row['name']} finance set: funding={fin['weekly_funding']} "
-            f"running={fin['weekly_running']} reserve={fin['weekly_reserve']}",
+            f"D{division.value} {team_row['name']} set {kind} '{label}' = {amount}/week",
         )
-        emoji = get_team_emoji(interaction.guild, team_row["name"])
+        summary = await self._finance_summary(interaction.guild_id, division.value, team_row["name"])
         await interaction.response.send_message(
-            f"✅ {emoji} **{team_row['name']}** (Division {division.value}) updated:\n"
-            f"💵 Gets: {money(fin['weekly_funding'])}/week\n"
-            f"🏟️ Running cost: {money(fin['weekly_running'])}/week\n"
-            f"🧍 Per reserve: {money(fin['weekly_reserve'])}/week\n"
+            f"\u2705 {emoji} **{team_row['name']}** (Division {division.value}) \u2014 **{label}** = {money(amount)}/week\n{summary}\n"
             f"All applied in `/runningcosts` every Monday."
         )
 
@@ -168,34 +220,48 @@ class TeamEconomy(commands.Cog):
     async def economycosts(self, interaction: discord.Interaction, division: app_commands.Choice[int]):
         guild_id = interaction.guild_id
         div = division.value
-        fin_rows = {r["team_name"]: r for r in await self.db.list_team_finance(guild_id, div)}
+        entries = await self.db.list_team_finance_entries(guild_id, div)
+        by_team = {}
+        for e in entries:
+            by_team.setdefault(e["team_name"].lower(), []).append(e)
         teams = await self.db.list_teams(guild_id, div)
         contracts = await self.db.list_division_contracts(guild_id, div)
         wages = {}
         for c in contracts:
-            t = c["team_name"]
-            wages[t] = wages.get(t, 0) + (c["weekly_salary"] or 0)
+            wages[c["team_name"]] = wages.get(c["team_name"], 0) + (c["weekly_salary"] or 0)
         lines = []
         for t in teams:
             name = t["name"]
-            fin = fin_rows.get(
-                name, {"weekly_funding": 0, "weekly_running": 0, "weekly_reserve": 0}
-            )
+            rows = by_team.get(name.lower(), [])
+            funding = [e for e in rows if e["kind"] == "funding"]
+            costs = [e for e in rows if e["kind"] == "cost"]
             team_wages = wages.get(name, 0)
-            emoji = get_team_emoji(interaction.guild, name)
-            net = fin["weekly_funding"] - fin["weekly_running"] - team_wages
-            lines.append(
-                f"{emoji} **{name}** — gets {money(fin['weekly_funding'])}, "
-                f"pays {money(fin['weekly_running'])}, wages {money(team_wages)}, "
-                f"net {money(net)}/wk"
-            )
+            if not funding and not costs and team_wages == 0:
+                lines.append(f"{get_team_emoji(interaction.guild, name)} **{name}** \u2014 nothing set, $0 in / $0 out")
+                continue
+            f_total = sum(e["weekly_amount"] for e in funding)
+            c_total = sum(e["weekly_amount"] for e in costs)
+            net = f_total - c_total - team_wages
+            lines.append(f"{get_team_emoji(interaction.guild, name)} **{name}** \u2014 net {money(net)}/wk")
+            if funding:
+                lines.append("> \U0001F4B5 Gets: " + " \u2022 ".join(
+                    f"{e['label']} {money(e['weekly_amount'])}" for e in funding
+                ))
+            if costs:
+                lines.append("> \U0001F3EF\uFE0F Pays: " + " \u2022 ".join(
+                    f"{e['label']} {money(e['weekly_amount'])}"
+                    + (" per reserve" if e["per_reserve"] else "")
+                    for e in costs
+                ))
+            if team_wages:
+                lines.append(f"> \U0001F4B8 Wages: {money(team_wages)}")
         embed = discord.Embed(
-            title=f"🏟️ Division {div} — weekly team money",
+            title=f"\U0001F3EF\uFE0F Division {div} \u2014 weekly team money",
             color=discord.Color.blurple(),
         )
         for chunk in chunk_lines(lines):
             embed.add_field(name="Per team", value=chunk, inline=False)
-        embed.set_footer(text="Set with /setcosts • applied every Monday with /runningcosts")
+        embed.set_footer(text="Set with /setcosts \u2022 applied every Monday with /runningcosts")
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="fine", description="[Mod] Fine a team (FIA penalty, at-fault DNF, etc).")

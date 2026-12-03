@@ -210,17 +210,48 @@ class Database:
             )
             await db.execute(
                 """
-                CREATE TABLE IF NOT EXISTS team_finance (
+                CREATE TABLE IF NOT EXISTS team_finance_entries (
                     guild_id INTEGER NOT NULL,
                     division INTEGER NOT NULL,
                     team_name TEXT NOT NULL,
-                    weekly_funding INTEGER NOT NULL DEFAULT 0,
-                    weekly_running INTEGER NOT NULL DEFAULT 0,
-                    weekly_reserve INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (guild_id, division, team_name)
+                    kind TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    weekly_amount INTEGER NOT NULL DEFAULT 0,
+                    per_reserve INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, division, team_name, kind, label)
                 )
                 """
             )
+            # Migrate the old single-value per-team finance into labelled entries, then drop it.
+            cursor = await db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'team_finance'"
+            )
+            if await cursor.fetchone():
+                await db.execute(
+                    """
+                    INSERT OR IGNORE INTO team_finance_entries
+                        (guild_id, division, team_name, kind, label, weekly_amount, per_reserve)
+                    SELECT guild_id, division, team_name, 'funding', 'Weekly funding', weekly_funding, 0
+                    FROM team_finance WHERE weekly_funding > 0
+                    """
+                )
+                await db.execute(
+                    """
+                    INSERT OR IGNORE INTO team_finance_entries
+                        (guild_id, division, team_name, kind, label, weekly_amount, per_reserve)
+                    SELECT guild_id, division, team_name, 'cost', 'Running cost', weekly_running, 0
+                    FROM team_finance WHERE weekly_running > 0
+                    """
+                )
+                await db.execute(
+                    """
+                    INSERT OR IGNORE INTO team_finance_entries
+                        (guild_id, division, team_name, kind, label, weekly_amount, per_reserve)
+                    SELECT guild_id, division, team_name, 'cost', 'Reserve drivers', weekly_reserve, 1
+                    FROM team_finance WHERE weekly_reserve > 0
+                    """
+                )
+                await db.execute("DROP TABLE team_finance")
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS economy_log (
@@ -2033,72 +2064,79 @@ class Database:
             row = await cursor.fetchone()
             return row[0] or 0
 
-    async def get_team_finance(self, guild_id: int, division: int, team_name: str) -> dict:
-        """Per-team weekly finance. Unset teams default to 0 funding / 0 costs."""
-        async with aiosqlite.connect(self.path) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                "SELECT weekly_funding, weekly_running, weekly_reserve FROM team_finance "
-                "WHERE guild_id = ? AND division = ? AND LOWER(team_name) = LOWER(?)",
-                (guild_id, division, team_name),
-            )
-            row = await cursor.fetchone()
-            if row:
-                return dict(row)
-        return {"weekly_funding": 0, "weekly_running": 0, "weekly_reserve": 0}
-
-    async def set_team_finance(
+    async def set_team_finance_entry(
         self, guild_id: int, division: int, team_name: str,
-        weekly_funding: int = None, weekly_running: int = None, weekly_reserve: int = None,
-    ) -> dict:
-        """Upsert a team's weekly finance. None fields keep their current value."""
-        current = await self.get_team_finance(guild_id, division, team_name)
-        if weekly_funding is not None:
-            current["weekly_funding"] = weekly_funding
-        if weekly_running is not None:
-            current["weekly_running"] = weekly_running
-        if weekly_reserve is not None:
-            current["weekly_reserve"] = weekly_reserve
+        kind: str, label: str, weekly_amount: int, per_reserve: bool = False,
+    ) -> None:
+        """Add or overwrite one labelled weekly funding/cost entry for a team.
+        kind is 'funding' or 'cost'. per_reserve=True multiplies the amount by the
+        team's reserve driver count each week (used for the reserve cost)."""
         async with aiosqlite.connect(self.path) as db:
             await db.execute(
                 """
-                INSERT INTO team_finance (guild_id, division, team_name, weekly_funding, weekly_running, weekly_reserve)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(guild_id, division, team_name) DO UPDATE SET
-                    weekly_funding = excluded.weekly_funding,
-                    weekly_running = excluded.weekly_running,
-                    weekly_reserve = excluded.weekly_reserve
+                INSERT INTO team_finance_entries
+                    (guild_id, division, team_name, kind, label, weekly_amount, per_reserve)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, division, team_name, kind, label) DO UPDATE SET
+                    weekly_amount = excluded.weekly_amount,
+                    per_reserve = excluded.per_reserve
                 """,
-                (
-                    guild_id, division, team_name,
-                    current["weekly_funding"], current["weekly_running"], current["weekly_reserve"],
-                ),
+                (guild_id, division, team_name, kind, label, weekly_amount, 1 if per_reserve else 0),
             )
             await db.commit()
-        return current
 
-    async def list_team_finance(self, guild_id: int, division: int) -> list:
+    async def remove_team_finance_entry(
+        self, guild_id: int, division: int, team_name: str, kind: str, label: str
+    ) -> bool:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "DELETE FROM team_finance_entries WHERE guild_id = ? AND division = ? "
+                "AND LOWER(team_name) = LOWER(?) AND kind = ? AND LOWER(label) = LOWER(?)",
+                (guild_id, division, team_name, kind, label),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
+
+    async def list_team_finance_entries(
+        self, guild_id: int, division: int, team_name: str = None
+    ) -> list:
+        """Labelled weekly finance entries. team_name None = every team in the division."""
         async with aiosqlite.connect(self.path) as db:
             db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                "SELECT * FROM team_finance WHERE guild_id = ? AND division = ? ORDER BY team_name COLLATE NOCASE",
-                (guild_id, division),
-            )
+            if team_name is None:
+                cursor = await db.execute(
+                    "SELECT * FROM team_finance_entries WHERE guild_id = ? AND division = ? "
+                    "ORDER BY team_name COLLATE NOCASE, kind, label COLLATE NOCASE",
+                    (guild_id, division),
+                )
+            else:
+                cursor = await db.execute(
+                    "SELECT * FROM team_finance_entries WHERE guild_id = ? AND division = ? "
+                    "AND LOWER(team_name) = LOWER(?) ORDER BY kind, label COLLATE NOCASE",
+                    (guild_id, division, team_name),
+                )
             return [dict(r) for r in await cursor.fetchall()]
 
     async def pay_team_weekly_finance(self, guild_id: int, division: int) -> list:
-        """Apply one week of per-team finance: + funding, - running cost, - reserve cost.
+        """Apply one week of per-team finance: + every funding entry, - every cost entry
+        (per_reserve entries are multiplied by the team's reserve count).
         Unset teams pay/receive nothing. Teams may go negative (debt).
         Returns [(team, funding, costs, reserves, new_balance)]."""
         teams = await self.list_teams(guild_id, division)
+        entries = {}
+        for e in await self.list_team_finance_entries(guild_id, division):
+            entries.setdefault(e["team_name"].lower(), []).append(e)
         results = []
         for t in teams:
-            fin = await self.get_team_finance(guild_id, division, t["name"])
+            rows = entries.get(t["name"].lower(), [])
             reserves = await self.count_reserves(guild_id, division, t["name"])
-            costs = fin["weekly_running"] + fin["weekly_reserve"] * reserves
-            delta = fin["weekly_funding"] - costs
-            new_balance = await self.change_team_balance(guild_id, t["name"], division, delta)
-            results.append((t["name"], fin["weekly_funding"], costs, reserves, new_balance))
+            funding = sum(e["weekly_amount"] for e in rows if e["kind"] == "funding")
+            costs = sum(
+                e["weekly_amount"] * (reserves if e["per_reserve"] else 1)
+                for e in rows if e["kind"] == "cost"
+            )
+            new_balance = await self.change_team_balance(guild_id, t["name"], division, funding - costs)
+            results.append((t["name"], funding, costs, reserves, new_balance))
         return results
 
 

@@ -65,42 +65,44 @@ class ContractOfferView(ui.View):
             embed.description = "⌛ **Offer expired** — the driver never responded."
             embed.color = discord.Color.dark_grey()
 
-        embed.add_field(name="Team", value=f"{emoji} {o['team']}", inline=True)
-        embed.add_field(name="Driver", value=o["driver"].display_name, inline=True)
-        embed.add_field(name="Role", value=role, inline=True)
+        embed.add_field(name="\U0001F3DF\uFE0F Team", value=f"{emoji} {o['team']}", inline=True)
+        embed.add_field(name="\U0001F9D1 Driver", value=o["driver"].display_name, inline=True)
+        embed.add_field(name="\U0001FAAA Role", value=role, inline=True)
         embed.add_field(
-            name="Length", value=f"{o['duration']} season(s) (Season {start_s})", inline=True
+            name="\U0001F4C5 Length", value=f"{o['duration']} season(s) \u2014 Season {start_s} to {end_s}", inline=True
         )
-        embed.add_field(name="Starts", value=f"Season {start_s}", inline=True)
-        embed.add_field(name="Ends", value=f"End of Season {end_s}", inline=True)
+        embed.add_field(name="\U0001F5D3\uFE0F Starts", value=f"Season {start_s}", inline=True)
+        embed.add_field(name="\U0001F3C1 Ends", value=f"End of Season {end_s}", inline=True)
         embed.add_field(
-            name="Annual salary", value=f"{money(o['salary'])} (paid weekly — {money(weekly)}/race week)",
+            name="\U0001F4B0 Annual salary",
+            value=f"{money(o['salary'])}\n\u21B3 {money(weekly)} per race week",
             inline=True,
         )
-        embed.add_field(name="Signing bonus", value=money(o["signing_bonus"]), inline=True)
+        embed.add_field(name="\U0001F381 Signing bonus", value=money(o["signing_bonus"]), inline=True)
         embed.add_field(
-            name="Termination fee",
-            value=money(o["termination_fee"]) if o["termination_fee"] > 0 else "not set (value + remaining salary + 20%)",
+            name="\U0001F6AA Termination fee",
+            value=money(o["termination_fee"]) if o["termination_fee"] > 0 else "Not set \u2014 value + remaining salary + 20%",
             inline=True,
         )
-        embed.add_field(
-            name="Bonuses",
-            value=f"Win: {money(o['win_bonus'])} • Podium: {money(o['podium_bonus'])} • Pole: {money(o['pole_bonus'])}",
-            inline=False,
+        bonuses = (
+            f"\U0001F3C6 Win: {money(o['win_bonus'])}\n"
+            f"\U0001F948 Podium: {money(o['podium_bonus'])}\n"
+            f"\u23F1\uFE0F Pole: {money(o['pole_bonus'])}"
         )
+        embed.add_field(name="\U0001F396\uFE0F Bonuses", value=bonuses, inline=False)
         if o.get("clauses"):
-            embed.add_field(name="Clauses", value=o["clauses"], inline=False)
-        embed.add_field(name="Sent by", value=self.sent_by, inline=False)
+            embed.add_field(name="\U0001F4DC Clauses", value=o["clauses"], inline=False)
+        embed.add_field(name="\U0001F4E8 Sent by", value=self.sent_by, inline=False)
 
         if status == "pending":
-            confirm = "Board: ✅\nDriver: ⏳ pending"
+            confirm = "Board: \u2705\nDriver: \u23F3 pending"
         elif status == "signed":
-            confirm = "Board: ✅\nDriver: ✅"
+            confirm = "Board: \u2705\nDriver: \u2705"
         else:
-            confirm = "Board: ✅\nDriver: ❌"
+            confirm = "Board: \u2705\nDriver: \u274C"
         if status == "signed" and o.get("pay_line"):
             confirm += f"\n\n{o['pay_line']}"
-        embed.add_field(name="Confirmations", value=confirm, inline=False)
+        embed.add_field(name="\u2705 Confirmations", value=confirm, inline=False)
         embed.set_footer(text=f"Contract #{self.contract_no}")
         return embed
 
