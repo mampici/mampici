@@ -1097,6 +1097,80 @@ class Database:
             )
             return [dict(r) for r in await cursor.fetchall()]
 
+    # Season 1 grid, hardcoded so the bot restores it by itself on boot.
+    # Names are matched against the drivers table (case-insensitive).
+    SEASON1_GRID = {
+        1: {
+            "McLaren": ["George", "Calisto"],
+            "Ferrari": ["Watant", "Robert"],
+            "Red Bull": ["Tinginukas", "Luke"],
+            "Mercedes": ["Dodo", "ChatGPT"],
+            "Alpine": ["Vlaash", "Zsolt"],
+            "Racing Bulls": ["Leo", "Harry"],
+            "Haas": ["LD", "Ceeley"],
+            "Aston Martin": ["Sealable", "Pep"],
+            "Williams": ["Lucas", "Opresor"],
+            "Kick Sauber": ["Papidellas", "Thomas"],
+        },
+        2: {
+            "McLaren": ["Noah"],
+            "Ferrari": ["Jackson", "Sam"],
+            "Red Bull": ["Earthsole", "Aiden"],
+            "Mercedes": ["Mr. Cat", "Syban"],
+            "Alpine": ["Charel", "Smith"],
+            "Racing Bulls": ["Charles"],
+            "Haas": ["Lanev", "Max"],
+            "Aston Martin": ["Greenie", "Fuclak"],
+            "Williams": ["Jan", "Wilvu"],
+            "Kick Sauber": ["Dominik", "Senna"],
+        },
+    }
+
+    async def seed_grid_history(self, guild_id: int, season: int = 1) -> tuple:
+        """Write the hardcoded season grid into grid_history by matching driver
+        names against the drivers table. Idempotent \u2014 safe to run every boot.
+        Returns (matched_count, missing_name_descriptions)."""
+        matched, missing = 0, []
+        grids = {1: self.SEASON1_GRID}
+        async with aiosqlite.connect(self.path) as db:
+            for season_no, grid in grids.items():
+                if season and season != season_no:
+                    continue
+                for division, teams in grid.items():
+                    for team, names in teams.items():
+                        for name in names:
+                            cur = await db.execute(
+                                "SELECT user_id FROM drivers WHERE guild_id = ? "
+                                "AND LOWER(TRIM(driver_name)) = LOWER(?)",
+                                (guild_id, name),
+                            )
+                            row = await cur.fetchone()
+                            if not row:
+                                # unique-prefix fallback (e.g. 'Papidellas' vs 'Papidellas#123')
+                                cur = await db.execute(
+                                    "SELECT user_id FROM drivers WHERE guild_id = ? "
+                                    "AND (LOWER(TRIM(driver_name)) LIKE LOWER(?) || '%' "
+                                    "OR LOWER(?) LIKE LOWER(TRIM(driver_name)) || '%')",
+                                    (guild_id, name, name),
+                                )
+                                rows = await cur.fetchall()
+                                if len(rows) == 1:
+                                    row = rows[0]
+                            if not row:
+                                missing.append(f"{name} ({team} D{division})")
+                                continue
+                            await db.execute(
+                                """
+                                INSERT OR REPLACE INTO grid_history
+                                    (guild_id, season, division, user_id, team_name, role)
+                                VALUES (?, ?, ?, ?, ?, 'driver')
+                                """,
+                                (guild_id, season_no, division, row[0], team),
+                            )
+                            matched += 1
+            await db.commit()
+        return matched, missing
+
     async def save_grid_entry(
         self, guild_id: int, season: int, division: int, user_id: int,
         team_name: str, role: str = "driver",

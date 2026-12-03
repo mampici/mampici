@@ -34,6 +34,15 @@ class RacingBot(commands.Bot):
 
     async def setup_hook(self):
         await self.db.setup()
+        if GUILD_ID:
+            try:
+                matched, missing = await self.db.seed_grid_history(int(GUILD_ID), 1)
+                logger.info(
+                    f"Season 1 grid history seeded: {matched} driver(s) placed"
+                    + (f"; unmatched: {', '.join(missing)}" if missing else "")
+                )
+            except Exception:
+                logger.exception("Season 1 grid seeding failed")
         for extension in EXTENSIONS:
             await self.load_extension(extension)
 
