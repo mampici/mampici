@@ -762,6 +762,16 @@ class Database:
             row = await cursor.fetchone()
             return row[0] if row else None
 
+    async def get_driver_worths(self, guild_id: int, user_id: int) -> list:
+        """All division worths for a driver: [(division, worth), ...]."""
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT division, worth FROM driver_worth WHERE guild_id = ? AND user_id = ? "
+                "ORDER BY division",
+                (guild_id, user_id),
+            )
+            return [(r[0], r[1]) for r in await cursor.fetchall()]
+
     async def set_division_worth(self, guild_id: int, user_id: int, division: int, amount: int) -> int:
         async with aiosqlite.connect(self.path) as db:
             await db.execute(
@@ -1138,7 +1148,7 @@ class Database:
             "Alpine": ["Charel", "Smith"],
             "Racing Bulls": ["Charles"],
             "Haas": ["Lanev", "Max"],
-            "Aston Martin": ["Greenie", "Fuclak"],
+            "Aston Martin": ["Greenie", "Faklack"],
             "Williams": ["Jan", "Wilvu"],
             "Kick Sauber": ["Dominik", "Senna"],
         },

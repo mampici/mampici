@@ -797,6 +797,42 @@ class Contracts(commands.Cog):
             "per race week. Shown on contract cards from now on."
         )
 
+    @app_commands.command(name="driversalaryrange", description="Show a driver's suggested salary range and bonuses from their worth.")
+    @app_commands.describe(driver="The driver to calculate for")
+    async def driversalaryrange(self, interaction: discord.Interaction, driver: discord.Member):
+        worths = await self.db.get_driver_worths(interaction.guild_id, driver.id)
+        if not worths:
+            await interaction.response.send_message(
+                f"{driver.mention} has no worth set. Add one with `/adddriverworth` first.",
+                ephemeral=True,
+            )
+            return
+
+        def k(amount: int) -> int:
+            return max(1_000, int(round(amount / 1000.0)) * 1000)
+
+        embed = discord.Embed(
+            title=f"📊 Suggested contract terms — {driver.display_name}",
+            color=discord.Color.blurple(),
+        )
+        for division, worth in worths:
+            lo, hi = await self.db.salary_range(interaction.guild_id, worth)
+            mid = (lo + hi) // 2
+            value = (
+                f"💰 Worth: {money(worth)}\n"
+                f"📊 Salary: {money(lo)}–{money(hi)} per race week "
+                f"({money(lo * RACES_PER_SEASON)}–{money(hi * RACES_PER_SEASON)} per season)\n"
+                f"🏆 Win bonus: ~{money(k(mid * 2))}\n"
+                f"🥈 Podium bonus: ~{money(k(mid))}\n"
+                f"⏱️ Pole bonus: ~{money(k(mid // 2))}\n"
+                f"🎁 Signing bonus: ~{money(k(mid * 2))} (one-off)"
+            )
+            embed.add_field(name=f"Division {division}", value=value, inline=False)
+        embed.set_footer(
+            text="Advisory only — every field is optional in /sendcontract and any amount can be signed."
+        )
+        await interaction.response.send_message(embed=embed)
+
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(Contracts(bot))
