@@ -192,20 +192,6 @@ class Database:
                 )
                 """
             )
-            # A contract only exists once a real signing was logged — this clears the old
-            # auto-filled rows that guessed a salary from driver worth.
-            await db.execute(
-                """
-                DELETE FROM contracts
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM economy_log e
-                    WHERE e.guild_id = contracts.guild_id
-                      AND e.user_id = contracts.user_id
-                      AND e.type = 'contract'
-                      AND e.description LIKE '%(D' || contracts.division || ')%'
-                )
-                """
-            )
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS team_cost_settings (
@@ -232,6 +218,21 @@ class Database:
                     description TEXT,
                     amount INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+            """
+            )
+
+            # A contract only exists once a real signing was logged — this clears the old
+            # auto-filled rows that guessed a salary from driver worth.
+            await db.execute(
+                """
+                DELETE FROM contracts
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM economy_log e
+                    WHERE e.guild_id = contracts.guild_id
+                      AND e.user_id = contracts.user_id
+                      AND e.type = 'contract'
+                      AND e.description LIKE '%(D' || contracts.division || ')%'
                 )
                 """
             )
@@ -868,6 +869,11 @@ class Database:
                 (assignment["team_name"], name, user_id, bonus_type, amount, team_balance, driver_cash)
             )
         return payouts
+
+    async def count_contracts(self, guild_id: int) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute("SELECT COUNT(*) FROM contracts WHERE guild_id = ?", (guild_id,))
+            return (await cursor.fetchone())[0]
 
     async def delete_contract(self, guild_id: int, user_id: int, division: int):
         async with aiosqlite.connect(self.path) as db:

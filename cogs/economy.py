@@ -10,12 +10,6 @@ def money(amount: int) -> str:
     return f"${amount:,}"
 
 
-REPAIR_CHOICES = [
-    app_commands.Choice(name="Minor", value="minor"),
-    app_commands.Choice(name="Major", value="major"),
-    app_commands.Choice(name="Severe", value="severe"),
-]
-
 DIVISION_CHOICES = [
     app_commands.Choice(name="Division 1", value=1),
     app_commands.Choice(name="Division 2", value=2),
@@ -24,7 +18,7 @@ DIVISION_CHOICES = [
 
 
 class TeamEconomy(commands.Cog):
-    """Team running costs, repairs, FIA fines and the season-end luxury fee."""
+    """Team running costs, salaries and FIA fines."""
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -93,28 +87,6 @@ class TeamEconomy(commands.Cog):
         embed.set_footer(text="Negative balance = debt. Teams must recover it through results and funding.")
         await interaction.followup.send(embed=embed)
 
-    @app_commands.command(name="repair", description="[Mod] Charge a team for repairs.")
-    @app_commands.describe(division="Division of the team", team="Team to bill", severity="Repair severity")
-    @app_commands.choices(division=DIVISION_CHOICES, severity=REPAIR_CHOICES)
-    @mod_only()
-    async def repair(self, interaction: discord.Interaction, division: app_commands.Choice[int], team: str, severity: app_commands.Choice[str]):
-        costs = await self.db.get_team_costs(interaction.guild_id, division.value)
-        amount = costs[f"repair_{severity.value}"]
-        team_row = await self.db.get_team(interaction.guild_id, team, division.value)
-        if not team_row:
-            await interaction.response.send_message(f"**{team}** doesn't exist in Division {division.value}.", ephemeral=True)
-            return
-        new_balance = await self.db.change_team_balance(interaction.guild_id, team, division.value, -amount)
-        emoji = get_team_emoji(interaction.guild, team)
-        await self.db.log_economy(
-            interaction.guild_id, None, "team_repair",
-            f"{severity.value.capitalize()} repair for {team} (D{division.value})", -amount,
-        )
-        await interaction.response.send_message(
-            f"🔧 {emoji} **{team}** charged {money(amount)} for a **{severity.value}** repair. "
-            f"New balance: {money(new_balance)}."
-        )
-
     @app_commands.command(name="fine", description="[Mod] Fine a team (FIA penalty, at-fault DNF, etc).")
     @app_commands.describe(division="Division of the team", team="Team to fine", amount="Fine amount", reason="Why")
     @app_commands.choices(division=DIVISION_CHOICES)
@@ -138,32 +110,6 @@ class TeamEconomy(commands.Cog):
             + (f" — {reason}" if reason else "")
             + f". New balance: {money(new_balance)}."
         )
-
-    @app_commands.command(name="applyluxuryfee", description="[Mod] Apply the season-end luxury fee to a division.")
-    @app_commands.describe(division="Division to tax")
-    @app_commands.choices(division=DIVISION_CHOICES)
-    @mod_only()
-    async def applyluxuryfee(self, interaction: discord.Interaction, division: app_commands.Choice[int]):
-        await interaction.response.defer()
-        costs = await self.db.get_team_costs(interaction.guild_id, division.value)
-        results = await self.db.apply_luxury_fee(interaction.guild_id, division.value)
-        taxed = [(n, tax, bal) for n, tax, bal in results if tax > 0]
-        total = sum(tax for _, tax, _ in taxed)
-        lines = [
-            f"{get_team_emoji(interaction.guild, n)} **{n}** — {money(tax)} → {money(bal)}" for n, tax, bal in taxed
-        ] or "*No team exceeded the threshold.*"
-        if total:
-            await self.db.log_economy(
-                interaction.guild_id, None, "luxury_fee",
-                f"Luxury fee collected for Division {division.value}", -total,
-            )
-        embed = discord.Embed(
-            title=f"🏦 Luxury fee — Division {division.value}",
-            description="\n".join(lines),
-            color=discord.Color.blurple(),
-        )
-        embed.set_footer(text=f"Rate: {costs['luxury_rate']:.0%} above {money(costs['luxury_threshold'])} • collected: {money(total)}")
-        await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="setcosts", description="[Mod] Set every weekly expense for a division in one command.")
     @app_commands.describe(

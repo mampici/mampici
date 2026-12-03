@@ -20,10 +20,14 @@ def money(amount: int) -> str:
 
 
 class ContractOfferView(ui.View):
-    def __init__(self, cog, offer: dict):
+    """The contract card, styled after the original contract form."""
+
+    def __init__(self, cog, offer: dict, contract_no: int, sent_by: str):
         super().__init__(timeout=OFFER_TIMEOUT)
         self.cog = cog
         self.offer = offer
+        self.contract_no = contract_no
+        self.sent_by = sent_by
         self.done = False
         self.message = None
 
@@ -35,35 +39,76 @@ class ContractOfferView(ui.View):
         )
         return False
 
-    def terms_text(self) -> str:
+    def _seasons(self) -> tuple:
         o = self.offer
+        return o.get("start_season", 1), o.get("start_season", 1) + o["duration"] - 1
+
+    async def build_embed(self, status: str = "pending") -> discord.Embed:
+        o = self.offer
+        guild = self.cog.bot.get_guild(o.get("guild_id", 0))
+        emoji = get_team_emoji(guild, o["team"]) if guild else ""
         weekly = o["salary"] // RACES_PER_SEASON
         role = "Reserve" if o.get("role") == "reserve" else "Driver"
-        return (
-            f"**Team:** {o['team']}\n"
-            f"**Division:** D{o['division']}\n"
-            f"**Driver:** {o['driver'].mention}\n"
-            f"**Role:** {role}\n"
-            f"**Duration:** {o['duration']} season(s) ({o['duration'] * RACES_PER_SEASON} races)\n"
-            f"**Annual salary:** {money(o['salary'])} (paid weekly — {money(weekly)}/race week)\n"
-            f"**Signing bonus:** {money(o['signing_bonus'])}\n"
-            f"**Win bonus:** {money(o['win_bonus'])}\n"
-            f"**Podium bonus:** {money(o['podium_bonus'])}\n"
-            f"**Pole bonus:** {money(o['pole_bonus'])}\n"
-            f"**Termination fee:** "
-            + (money(o["termination_fee"]) if o["termination_fee"] > 0 else "not set (value + remaining salary + 20%)")
-            + (f"\n**Clauses:** {o['clauses']}" if o.get("clauses") else "")
-        )
+        start_s, end_s = self._seasons()
 
-    async def _finish(self, interaction: discord.Interaction, text: str, color: discord.Color):
+        embed = discord.Embed(
+            title=f"📄 Division {o['division']} Contract — {o['team']}",
+            color=discord.Color.blurple(),
+        )
+        if status == "signed":
+            embed.description = "✅ **Contract signed**"
+            embed.color = discord.Color.green()
+        elif status == "declined":
+            embed.description = "❌ **Contract declined**"
+            embed.color = discord.Color.red()
+        elif status == "expired":
+            embed.description = "⌛ **Offer expired** — the driver never responded."
+            embed.color = discord.Color.dark_grey()
+
+        embed.add_field(name="Team", value=f"{emoji} {o['team']}", inline=True)
+        embed.add_field(name="Driver", value=o["driver"].display_name, inline=True)
+        embed.add_field(name="Role", value=role, inline=True)
+        embed.add_field(
+            name="Length", value=f"{o['duration']} season(s) (Season {start_s})", inline=True
+        )
+        embed.add_field(name="Starts", value=f"Season {start_s}", inline=True)
+        embed.add_field(name="Ends", value=f"End of Season {end_s}", inline=True)
+        embed.add_field(
+            name="Annual salary", value=f"{money(o['salary'])} (paid weekly — {money(weekly)}/race week)",
+            inline=True,
+        )
+        embed.add_field(name="Signing bonus", value=money(o["signing_bonus"]), inline=True)
+        embed.add_field(
+            name="Termination fee",
+            value=money(o["termination_fee"]) if o["termination_fee"] > 0 else "not set (value + remaining salary + 20%)",
+            inline=True,
+        )
+        embed.add_field(
+            name="Bonuses",
+            value=f"Win: {money(o['win_bonus'])} • Podium: {money(o['podium_bonus'])} • Pole: {money(o['pole_bonus'])}",
+            inline=False,
+        )
+        if o.get("clauses"):
+            embed.add_field(name="Clauses", value=o["clauses"], inline=False)
+        embed.add_field(name="Sent by", value=self.sent_by, inline=False)
+
+        if status == "pending":
+            confirm = "Board: ✅\nDriver: ⏳ pending"
+        elif status == "signed":
+            confirm = "Board: ✅\nDriver: ✅"
+        else:
+            confirm = "Board: ✅\nDriver: ❌"
+        if status == "signed" and o.get("pay_line"):
+            confirm += f"\n\n{o['pay_line']}"
+        embed.add_field(name="Confirmations", value=confirm, inline=False)
+        embed.set_footer(text=f"Contract #{self.contract_no}")
+        return embed
+
+    async def _finish(self, interaction: discord.Interaction, status: str, color: discord.Color):
         self.done = True
         for item in self.children:
             item.disabled = True
-        embed = discord.Embed(
-            title=f"📄 Division {self.offer['division']} Contract — {self.offer['team']}",
-            description=text,
-            color=color,
-        )
+        embed = await self.build_embed(status)
         await interaction.response.edit_message(embed=embed, view=self)
         self.stop()
 
@@ -73,11 +118,12 @@ class ContractOfferView(ui.View):
         guild = interaction.guild
         assignment = await self.cog.db.get_division_assignment(guild.id, o["driver"].id, o["division"])
         if assignment and assignment["team_name"].lower() != o["team"].lower():
-            await self._finish(
-                interaction,
-                f"❌ Void — {o['driver'].mention} is still signed for **{assignment['team_name']}**. "
-                f"Use `/transfer` or `/release` first.",
-                discord.Color.red(),
+            o["pay_line"] = ""
+            await self._finish(interaction, "declined", discord.Color.red())
+            await interaction.followup.send(
+                f"⚠️ Contract void — {o['driver'].mention} is still signed for **{assignment['team_name']}**. "
+                f"Use `/transfer` or `/terminate` first.",
+                ephemeral=True,
             )
             return
         role = o.get("role") or "driver"
@@ -89,12 +135,12 @@ class ContractOfferView(ui.View):
             termination_fee=o["termination_fee"], duration=o["duration"],
             clauses=o.get("clauses"),
         )
-        pay_line = ""
+        o["pay_line"] = ""
         if o["signing_bonus"] > 0:
             team_balance = await self.cog.db.change_team_balance(guild.id, o["team"], o["division"], -o["signing_bonus"])
             driver_cash = await self.cog.db.change_driver_cash(guild.id, o["driver"].id, o["signing_bonus"])
-            pay_line = (
-                f"\n💰 Signing bonus **{money(o['signing_bonus'])}** paid — "
+            o["pay_line"] = (
+                f"💰 Signing bonus **{money(o['signing_bonus'])}** paid — "
                 f"{o['team']}: {money(team_balance)} • {o['driver'].display_name}: {money(driver_cash)}"
             )
         await self.cog.db.log_economy(
@@ -104,21 +150,12 @@ class ContractOfferView(ui.View):
             f"win {money(o['win_bonus'])}, podium {money(o['podium_bonus'])}, pole {money(o['pole_bonus'])}",
             0,
         )
-        emoji = get_team_emoji(guild, o["team"])
-        await self._finish(
-            interaction,
-            f"✅ {emoji} {o['driver'].mention} signed for **{o['team']}** (D{o['division']}).{pay_line}\n\n"
-            + self.terms_text(),
-            discord.Color.green(),
-        )
+        await self._finish(interaction, "signed", discord.Color.green())
 
     @ui.button(label="Decline", style=discord.ButtonStyle.danger, emoji="❌")
     async def decline(self, interaction: discord.Interaction, button: ui.Button):
-        await self._finish(
-            interaction,
-            f"❌ {self.offer['driver'].mention} declined the contract offer from **{self.offer['team']}**.",
-            discord.Color.red(),
-        )
+        self.offer["pay_line"] = ""
+        await self._finish(interaction, "declined", discord.Color.red())
 
     async def on_timeout(self):
         if self.done:
@@ -128,14 +165,7 @@ class ContractOfferView(ui.View):
         if self.message is None:
             return
         try:
-            await self.message.edit(
-                embed=discord.Embed(
-                    title=f"📄 Division {self.offer['division']} Contract — {self.offer['team']}",
-                    description=f"⌛ Offer expired — {self.offer['driver'].mention} never responded.",
-                    color=discord.Color.dark_grey(),
-                ),
-                view=self,
-            )
+            await self.message.edit(embed=await self.build_embed("expired"), view=self)
         except discord.HTTPException:
             pass
 
@@ -208,27 +238,29 @@ class Contracts(commands.Cog):
         if assignment and assignment["team_name"].lower() != team.lower():
             await interaction.response.send_message(
                 f"{driver.mention} is signed to {assignment['team_name']} in D{division.value}. "
-                f"Use `/transfer` or `/release` first.",
+                f"Use `/transfer` or `/terminate` first.",
                 ephemeral=True,
             )
             return
         if clauses and len(clauses) > 600:
             await interaction.response.send_message("Clauses must be 600 characters or fewer.", ephemeral=True)
             return
+        season = await self.db.get_active_season(guild.id)
+        contract_no = await self.db.count_contracts(guild.id) + 1
         offer = {
-            "team": team, "division": division.value, "driver": driver, "salary": salary,
-            "duration": duration, "role": role.value if role else "driver",
+            "guild_id": guild.id, "team": team, "division": division.value, "driver": driver,
+            "salary": salary, "duration": duration, "role": role.value if role else "driver",
             "signing_bonus": signing_bonus, "win_bonus": win_bonus,
             "podium_bonus": podium_bonus, "pole_bonus": pole_bonus,
             "termination_fee": termination_fee, "clauses": clauses,
+            "start_season": season,
         }
-        embed = discord.Embed(
-            title=f"📄 Division {division.value} Contract — {team}",
-            description=ContractOfferView(self, offer).terms_text(),
-            color=discord.Color.blurple(),
-        )
-        embed.set_footer(text=f"Sent by {interaction.user.display_name} — waiting for the driver's answer")
-        view = ContractOfferView(self, offer)
+        if is_mod(interaction.user):
+            sent_by = f"{interaction.user.display_name} — Moderator"
+        else:
+            sent_by = f"{interaction.user.display_name} — {team} Team Principal"
+        view = ContractOfferView(self, offer, contract_no, sent_by)
+        embed = await view.build_embed("pending")
         await interaction.response.send_message(
             content=driver.mention, embed=embed, view=view,
             allowed_mentions=discord.AllowedMentions(users=True),
@@ -254,97 +286,10 @@ class Contracts(commands.Cog):
             if current in name.lower()
         ][:25]
 
-    @app_commands.command(name="contractall", description="[Mod] Send contract offers to every driver in a division's lineup.")
-    @app_commands.describe(
-        division="Division to contract",
-        duration="Contract length in seasons (default 1)",
-        use_range="Salary each driver's offer at the bracket minimum (% of their value, default on)",
-    )
-    @app_commands.choices(division=DIVISION_CHOICES)
-    @mod_only()
-    async def contractall(
-        self, interaction: discord.Interaction,
-        division: app_commands.Choice[int], duration: int = 1,
-        use_range: bool = True,
-    ):
-        guild = interaction.guild
-        if not 1 <= duration <= 5:
-            await interaction.response.send_message("Duration must be between 1 and 5 seasons.", ephemeral=True)
-            return
-        lineup = await self.db.get_division_lineup(guild.id, division.value)
-        lineup = [r for r in lineup if r["user_id"] and r["user_id"] > 0]
-        if not lineup:
-            await interaction.response.send_message(f"No drivers in the Division {division.value} lineup.", ephemeral=True)
-            return
-        await interaction.response.defer()
-        cfg = await self.db.get_salary_range_config(guild.id)
-        sent, skipped = 0, []
-        for row in lineup:
-            uid = row["user_id"]
-            if await self.db.get_contract(guild.id, uid, division.value):
-                skipped.append(f"{row['driver_name'] or uid} (already has a contract)")
-                continue
-            member = guild.get_member(uid)
-            if member is None:
-                try:
-                    member = await guild.fetch_member(uid)
-                except discord.HTTPException:
-                    skipped.append(f"{row['driver_name'] or uid} (not on the server)")
-                    continue
-            worth = await self.db.get_driver_worth(guild.id, uid, division.value) or 0
-            if use_range and worth:
-                weekly = max(1000, int(round(worth * cfg["min_pct"] / 100 / 1000.0)) * 1000)
-            else:
-                weekly = 1000
-            offer = {
-                "team": row["team_name"], "division": division.value, "driver": member,
-                "salary": weekly * RACES_PER_SEASON, "duration": duration,
-                "role": row["role"] or "driver", "signing_bonus": 0, "win_bonus": 0,
-                "podium_bonus": 0, "pole_bonus": 0, "termination_fee": 0,
-            }
-            embed = discord.Embed(
-                title=f"📄 Division {division.value} Contract — {row['team_name']}",
-                description=ContractOfferView(self, offer).terms_text(),
-                color=discord.Color.blurple(),
-            )
-            embed.set_footer(text=f"Season offer from {interaction.user.display_name} — waiting for the driver's answer")
-            view = ContractOfferView(self, offer)
-            try:
-                view.message = await interaction.followup.send(
-                    content=member.mention, embed=embed, view=view,
-                    allowed_mentions=discord.AllowedMentions(users=True), wait=True,
-                )
-                sent += 1
-            except discord.HTTPException:
-                skipped.append(f"{row['driver_name'] or uid} (couldn't DM/message)")
-        note = (
-            f"\nDefault salary: bracket minimum {cfg['min_pct']:g}% of each driver's value per week — "
-            "adjust individual drivers with a new `/sendcontract` for their team."
-            if use_range else ""
-        )
-        skip_text = ("\n".join(f"• {s}" for s in skipped[:15]) + (f"\n• … and {len(skipped) - 15} more" if len(skipped) > 15 else "")) if skipped else ""
-        await interaction.followup.send(
-            f"📬 Sent **{sent}** contract offer(s) for Division {division.value} "
-            f"({duration} season(s) each).{note}" + (f"\n**Skipped:**\n{skip_text}" if skip_text else "")
-        )
-
-    @app_commands.command(name="cleargrid", description="[Mod] Season reset: remove every team assignment and contract.")
-    @mod_only()
-    async def cleargrid(self, interaction: discord.Interaction):
-        count = await self.db.clear_grid(interaction.guild_id)
-        await self.db.log_economy(
-            interaction.guild_id, None, "economy_admin",
-            f"Season reset: {count} team assignment(s) and all contracts cleared",
-        )
-        await interaction.response.send_message(
-            f"🧹 Season reset done — **{count}** team assignment(s) removed and every contract cleared. "
-            f"Everyone is now a free agent; hand out new deals with `/sendcontract`."
-        )
-
-    @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team for a fee.")
+    @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team.")
     @app_commands.describe(
         member="Driver to transfer", division="Division", new_team="Team buying the driver",
-        fee="Transfer fee (default: driver's market value, paid to the old team)",
+        fee="Override the cost (default: contract termination fee + driver value, paid to the old team)",
         salary="New annual salary (keep current if empty)",
     )
     @app_commands.choices(division=DIVISION_CHOICES)
@@ -370,7 +315,15 @@ class Contracts(commands.Cog):
             await interaction.response.send_message(f"**{new_team}** doesn't exist in Division {division.value}.", ephemeral=True)
             return
         worth = await self.db.get_driver_worth(guild.id, member.id, division.value) or 0
-        fee = fee if fee is not None else worth
+        contract = await self.db.get_contract(guild.id, member.id, division.value)
+        contract_fee = (contract.get("termination_fee") or 0) if contract else 0
+        if fee is None:
+            fee = contract_fee + worth
+            cost_breakdown = (
+                f"Termination fee {money(contract_fee)} + driver value {money(worth)} = **{money(fee)}**"
+            )
+        else:
+            cost_breakdown = f"Custom fee: **{money(fee)}**"
         if fee:
             buyer_balance = await self.db.change_team_balance(guild.id, new_team, division.value, -fee)
             old_balance = await self.db.change_team_balance(guild.id, old_team, division.value, fee)
@@ -386,12 +339,12 @@ class Contracts(commands.Cog):
         )
         await interaction.response.send_message(
             f"🔁 {buyer_emoji} **{member.mention}** transfers {old_emoji} **{old_team}** → **{new_team}** (D{division.value}).\n"
-            f"💵 Transfer fee: **{money(fee)}** {new_team} → {old_team}"
+            f"💵 {cost_breakdown} — {new_team} → {old_team}"
             + (f"\n🏟️ {new_team}: {money(buyer_balance)} • {old_team}: {money(old_balance)}" if fee else "")
             + f"\n✍️ Salary: **{money(new_salary)}/week** ({money(new_salary * RACES_PER_SEASON)}/season)"
         )
 
-    @app_commands.command(name="release", description="[Mod] Release a driver — contract termination fee or formula applies.")
+    @app_commands.command(name="terminate", description="[Mod] Terminate a driver's contract — termination fee or formula applies.")
     @app_commands.describe(
         member="Driver to release", division="Division",
         paid_by="Who breaks the contract and pays the compensation",
@@ -399,12 +352,12 @@ class Contracts(commands.Cog):
     @app_commands.choices(
         division=DIVISION_CHOICES,
         paid_by=[
-            app_commands.Choice(name="Team releases driver", value="team"),
+            app_commands.Choice(name="Team terminates contract", value="team"),
             app_commands.Choice(name="Driver quits", value="driver"),
         ],
     )
     @mod_only()
-    async def release(
+    async def terminate(
         self, interaction: discord.Interaction, member: discord.Member,
         division: app_commands.Choice[int], paid_by: app_commands.Choice[str] = None,
     ):
@@ -457,10 +410,10 @@ class Contracts(commands.Cog):
         emoji = get_team_emoji(guild, team)
         await self.db.log_economy(
             guild.id, member.id, "contract",
-            f"Released from {team} (D{division.value}) — {who} paid {money(compensation)}", 0,
+            f"Contract terminated with {team} (D{division.value}) — {who} paid {money(compensation)}", 0,
         )
         await interaction.response.send_message(
-            f"📄 {emoji} **{member.mention}** released from **{team}** (D{division.value}).\n"
+            f"📄 {emoji} **{member.mention}**'s contract with **{team}** (D{division.value}) is terminated.\n"
             f"{breakdown} paid by {payer} → {receiver}.\n{detail}"
         )
 
