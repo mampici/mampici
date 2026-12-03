@@ -364,20 +364,38 @@ class Contracts(commands.Cog):
         embed.set_footer(text=f"{len(rows)} driver(s) signed in Season {season}")
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="restoregrid", description="[Mod] Rebuild a season's grid from the signing log (one-time rescue for old seasons).")
-    @app_commands.describe(season="Season to tag the restored grid with, e.g. 1")
+    @app_commands.command(name="restoregrid", description="[Mod] Put drivers back into their teams and divisions from the signing log.")
+    @app_commands.describe(season="Season the restored grid belongs to, e.g. 1")
     @mod_only()
     async def restoregrid(self, interaction: discord.Interaction, season: int):
         await interaction.response.defer()
-        restored = await self.db.restore_grid_from_log(interaction.guild_id, season)
+        results = await self.db.restore_season_grid(interaction.guild_id, season)
+        live = [r for r in results if r["restored"]]
         await self.db.log_economy(
             interaction.guild_id, None, "economy_admin",
-            f"Grid history restored from signing log for Season {season}: {restored} driver(s)",
+            f"Grid restored from signing log for Season {season}: {len(live)} driver(s) assigned",
         )
-        await interaction.followup.send(
-            f"\U0001FA93 Restored **{restored}** driver(s) into the Season {season} grid history "
-            f"(view with `/pastgrid season:{season}`)."
+        lines = []
+        for r in results:
+            emoji = get_team_emoji(interaction.guild, r["team_name"])
+            tag = "" if r["restored"] else " (already signed)"
+            role_tag = " (reserve)" if r["role"] == "reserve" else ""
+            lines.append(
+                f"{emoji} **{r['driver_name'] or r['user_id']}** \u2192 {r['team_name']} (D{r['division']}){role_tag}{tag}"
+            )
+        embed = discord.Embed(
+            title=f"\U0001FA93 Grid restored \u2014 Season {season}",
+            color=discord.Color.green() if live else discord.Color.orange(),
         )
+        if lines:
+            for chunk in chunk_lines(lines):
+                embed.add_field(name="Drivers", value=chunk, inline=False)
+        else:
+            embed.description = "*No signings found in the log \u2014 nothing to restore.*"
+        embed.set_footer(
+            text=f"{len(live)} driver(s) put back into teams \u2022 no contracts restored \u2014 use /sendcontract"
+        )
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team.")
     @app_commands.describe(

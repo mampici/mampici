@@ -1099,54 +1099,77 @@ class Database:
             )
             return [(r[0], r[1], r[2]) for r in await cursor.fetchall()]
 
-    async def restore_grid_from_log(self, guild_id: int, season: int) -> int:
+    async def restore_season_grid(self, guild_id: int, season: int) -> list:
         """Rebuild a season's grid from the 'Signed for ... (Dn)' economy log entries
-        (latest entry per driver). Only for grids cleared before grid history existed.
-        Returns the number of drivers restored."""
+        (latest entry per driver+division wins; a later termination entry marks the
+        driver a free agent). Puts drivers back into their teams and divisions LIVE
+        (division_lineups only — no contracts) and archives them into grid_history
+        under the given season.
+        Drivers with an existing live assignment are left untouched.
+        Returns dicts: user_id, driver_name, division, team_name, role, restored(bool)."""
         import re
         async with aiosqlite.connect(self.path) as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
                 "SELECT user_id, description FROM economy_log "
-                "WHERE guild_id = ? AND type = 'contract' AND description LIKE 'Signed for %' "
-                "ORDER BY id",
+                "WHERE guild_id = ? AND type = 'contract' ORDER BY id",
                 (guild_id,),
             )
-            restored = 0
+            latest = {}  # (user_id, division) -> (signed: bool, description)
             for row in await cursor.fetchall():
-                m = re.match(r"Signed for (.+) \(D(\d+)\)", row["description"] or "")
-                if not m:
+                desc = row["description"] or ""
+                m = re.match(r"Signed for (.+?) \(D(\d+)\)", desc)
+                if m:
+                    latest[(row["user_id"], int(m.group(2)))] = (True, desc)
                     continue
-                team, division = m.group(1).strip(), int(m.group(2))
-                role_cur = await db.execute(
+                m = re.match(r"Contract terminated with (.+?) \(D(\d+)\)", desc)
+                if m:
+                    latest[(row["user_id"], int(m.group(2)))] = (False, desc)
+
+            results = []
+            for (user_id, division), (signed, desc) in sorted(latest.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+                if not signed:
+                    continue
+                m = re.match(r"Signed for (.+?) \(D(\d+)\)", desc)
+                team = m.group(1).strip()
+
+                live_cur = await db.execute(
                     "SELECT role FROM division_lineups WHERE guild_id = ? AND user_id = ? AND division = ?",
-                    (guild_id, row["user_id"], division),
+                    (guild_id, user_id, division),
                 )
-                live = await role_cur.fetchone()
-                if live:
-                    continue  # still signed now — do not snapshot a live assignment
-                existing_cur = await db.execute(
-                    "SELECT team_name FROM grid_history WHERE guild_id = ? AND season = ? "
-                    "AND user_id = ? AND division = ?",
-                    (guild_id, season, row["user_id"], division),
-                )
-                existing = await existing_cur.fetchone()
-                if existing and existing[0].lower() == team.lower():
-                    continue  # already stored identically
+                live = await live_cur.fetchone()
+                restored = live is None
+                role = (live["role"] if live else None) or "driver"
+                if restored:
+                    await db.execute(
+                        """
+                        INSERT INTO division_lineups (guild_id, user_id, division, team_name, role)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(guild_id, user_id, division) DO UPDATE SET
+                            team_name = excluded.team_name, role = excluded.role
+                        """,
+                        (guild_id, user_id, division, team, role),
+                    )
                 await db.execute(
                     """
                     INSERT OR REPLACE INTO grid_history
                         (guild_id, season, division, user_id, team_name, role)
-                    VALUES (?, ?, ?, ?, ?, COALESCE(
-                        (SELECT role FROM grid_history WHERE guild_id = ? AND season = ?
-                         AND user_id = ? AND division = ?), 'driver'))
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (guild_id, season, division, row["user_id"], team,
-                     guild_id, season, row["user_id"], division),
+                    (guild_id, season, division, user_id, team, role),
                 )
-                restored += 1
+                name_cur = await db.execute(
+                    "SELECT driver_name FROM drivers WHERE guild_id = ? AND user_id = ?",
+                    (guild_id, user_id),
+                )
+                name_row = await name_cur.fetchone()
+                results.append({
+                    "user_id": user_id, "driver_name": name_row[0] if name_row else str(user_id),
+                    "division": division, "team_name": team, "role": role,
+                    "restored": restored,
+                })
             await db.commit()
-            return restored
+            return results
 
     async def get_division_team(self, guild_id: int, user_id: int, division: int):
         async with aiosqlite.connect(self.path) as db:
