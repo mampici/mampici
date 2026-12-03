@@ -96,8 +96,18 @@ class Drivers(commands.Cog):
     ) -> discord.Embed:
         member = guild.get_member(driver["user_id"]) if guild else None
         assignments = {}
-        for div in (1, 2, 3):
-            assignments[div] = await self.db.get_division_assignment(guild.id, driver["user_id"], div)
+        active_season = await self.db.get_active_season(guild.id) if guild else 0
+        if season != active_season:
+            # Past season: show the team from that season's saved grid.
+            hist = {
+                r["division"]: {"team_name": r["team_name"], "role": r["role"]}
+                for r in await self.db.get_driver_grid_history(guild.id, driver["user_id"], season)
+            }
+            for div in (1, 2, 3):
+                assignments[div] = hist.get(div) or await self.db.get_division_assignment(guild.id, driver["user_id"], div)
+        else:
+            for div in (1, 2, 3):
+                assignments[div] = await self.db.get_division_assignment(guild.id, driver["user_id"], div)
 
         def team_label(div):
             a = assignments[div]

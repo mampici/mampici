@@ -407,21 +407,23 @@ class Contracts(commands.Cog):
         name = name.split("(")[0].strip()      # drop trailing brackets
         return re.sub(r"\s+", " ", name)
 
-    @app_commands.command(name="setgrid", description="[Mod] Assign a whole division's lineups from a pasted list: 'Team: Driver, Driver'.")
+    @app_commands.command(name="setgrid", description="[Mod] Save a division's lineups: live grid, or a past season's record with season set.")
     @app_commands.describe(
         division="Division to assign",
         grid="One team per line, e.g. 'McLaren: George, Calisto'",
-        clear="Clear this division's current lineups first (default: no)",
+        season="Fill in to store as a PAST season's grid (profile history) instead of the live grid",
+        clear="Clear this division's current live lineups first (default: no; ignored with season)",
     )
     @app_commands.choices(division=DIVISION_CHOICES)
     @mod_only()
     async def setgrid(
         self, interaction: discord.Interaction,
-        division: app_commands.Choice[int], grid: str, clear: bool = False,
+        division: app_commands.Choice[int], grid: str,
+        season: int = None, clear: bool = False,
     ):
         await interaction.response.defer()
         guild = interaction.guild
-        if clear:
+        if clear and not season:
             await self.db.clear_division_lineups(guild.id, division.value)
         teams = {t["name"].lower(): t["name"] for t in await self.db.list_teams(guild.id, division.value)}
         assigned, unknown_names, unknown_teams, skipped = [], [], [], []
@@ -454,9 +456,13 @@ class Contracts(commands.Cog):
                     unknown_names.append(f"{name} ({real_team})")
                     continue
                 used_members.add(member.id)
-                await self.db.assign_division_team(guild.id, member.id, division.value, real_team, "driver")
                 emoji = get_team_emoji(guild, real_team)
-                assigned.append(f"{emoji} {member.mention} \u2192 **{real_team}**")
+                if season:
+                    await self.db.save_grid_entry(guild.id, season, division.value, member.id, real_team, "driver")
+                    assigned.append(f"{emoji} {member.mention} \u2192 **{real_team}** \u2014 Season {season} record")
+                else:
+                    await self.db.assign_division_team(guild.id, member.id, division.value, real_team, "driver")
+                    assigned.append(f"{emoji} {member.mention} \u2192 **{real_team}**")
 
         for raw in grid.splitlines():
             line = raw.strip()
@@ -485,10 +491,11 @@ class Contracts(commands.Cog):
 
         await self.db.log_economy(
             guild.id, None, "economy_admin",
-            f"D{division.value} grid set: {len(assigned)} driver(s) assigned",
+            f"D{division.value} grid " + (f"(Season {season} record)" if season else "(live)") + f": {len(assigned)} driver(s)",
         )
         embed = discord.Embed(
-            title=f"\U0001F3C1 Division {division.value} grid set",
+            title=f"\U0001F3C1 Division {division.value} grid "
+            + (f"\u2014 Season {season} record" if season else "set"),
             color=discord.Color.green() if assigned else discord.Color.orange(),
         )
         if assigned:
@@ -501,7 +508,10 @@ class Contracts(commands.Cog):
             embed.add_field(name="\u26A0\uFE0F Unknown teams", value="\n".join(unknown_teams)[:1000], inline=False)
         if skipped:
             embed.add_field(name="Skipped lines", value="\n".join(skipped)[:1000], inline=False)
-        embed.set_footer(text=f"{len(assigned)} driver(s) assigned \u2022 everyone added as Driver role")
+        embed.set_footer(
+            text=f"{len(assigned)} driver(s) \u2022 everyone as Driver role \u2022 "
+            + (f"stored as Season {season} history" if season else "live grid \u2014 no contracts created")
+        )
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team.")

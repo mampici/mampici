@@ -1097,6 +1097,40 @@ class Database:
             )
             return [dict(r) for r in await cursor.fetchall()]
 
+    async def save_grid_entry(
+        self, guild_id: int, season: int, division: int, user_id: int,
+        team_name: str, role: str = "driver",
+    ):
+        """Store one driver's team for a past season (grid history)."""
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT OR REPLACE INTO grid_history
+                    (guild_id, season, division, user_id, team_name, role)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (guild_id, season, division, user_id, team_name, role),
+            )
+            await db.commit()
+
+    async def get_driver_grid_history(self, guild_id: int, user_id: int, season: int = None) -> list:
+        """A driver's saved season grids: [{season, division, team_name, role}]."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            if season is None:
+                cursor = await db.execute(
+                    "SELECT season, division, team_name, role FROM grid_history "
+                    "WHERE guild_id = ? AND user_id = ? ORDER BY season, division",
+                    (guild_id, user_id),
+                )
+            else:
+                cursor = await db.execute(
+                    "SELECT season, division, team_name, role FROM grid_history "
+                    "WHERE guild_id = ? AND user_id = ? AND season = ? ORDER BY division",
+                    (guild_id, user_id, season),
+                )
+            return [dict(r) for r in await cursor.fetchall()]
+
     async def list_grid_seasons(self, guild_id: int) -> list:
         """Seasons that have a saved grid, with driver counts: [(season, drivers, teams)]."""
         async with aiosqlite.connect(self.path) as db:
