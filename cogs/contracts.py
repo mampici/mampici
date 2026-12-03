@@ -90,17 +90,30 @@ class ContractOfferView(ui.View):
         )
         embed.add_field(name="\U0001F5D3\uFE0F Starts", value=f"Season {start_s}", inline=True)
         embed.add_field(name="\U0001F3C1 Ends", value=f"End of Season {end_s}", inline=True)
-        embed.add_field(
-            name="\U0001F4B0 Annual salary",
-            value=f"{money(o['salary'])}\n\u21B3 {money(weekly)} per race week",
-            inline=True,
-        )
+        sal_value = f"{money(o['salary'])}\n\u21B3 {money(weekly)} per race week"
+        range_lo, range_hi = o.get("suggested_weekly") or (0, 0)
+        if range_lo:
+            if weekly < range_lo:
+                sal_value += "\n\u26A0\uFE0F Below the suggested range"
+            elif weekly > range_hi:
+                sal_value += "\n\u26A0\uFE0F Above the suggested range"
+        embed.add_field(name="\U0001F4B0 Annual salary", value=sal_value, inline=True)
         embed.add_field(name="\U0001F381 Signing bonus", value=money(o["signing_bonus"]), inline=True)
         embed.add_field(
             name="\U0001F6AA Termination fee",
             value=money(o["termination_fee"]) if o["termination_fee"] > 0 else "Not set \u2014 value + remaining salary + 20%",
             inline=True,
         )
+        if range_lo:
+            embed.add_field(
+                name="\U0001F4CA Suggested range",
+                value=(
+                    f"Worth: {money(o.get('worth') or 0)}\n"
+                    f"{money(range_lo)}\u2013{money(range_hi)} per race week\n"
+                    f"({money(range_lo * RACES_PER_SEASON)}\u2013{money(range_hi * RACES_PER_SEASON)} per season)"
+                ),
+                inline=True,
+            )
         bonuses = (
             f"\U0001F3C6 Win: {money(o['win_bonus'])}\n"
             f"\U0001F948 Podium: {money(o['podium_bonus'])}\n"
@@ -202,7 +215,7 @@ class Contracts(commands.Cog):
     @app_commands.command(name="sendcontract", description="Send a contract offer to a driver — they accept or decline.")
     @app_commands.describe(
         team="Team offering the contract", division="Division", driver="Driver receiving the offer",
-        salary="Annual salary (paid weekly across the 17 race weeks)",
+        salary="Annual salary (guideline: 0.3%-0.6% of driver worth per race week)",
         duration="Contract length in seasons",
         role="Seat the contract is for (Driver or Reserve)",
         signing_bonus="One-off bonus paid at signing (default 0)",
@@ -264,6 +277,8 @@ class Contracts(commands.Cog):
         if clauses and len(clauses) > 600:
             await interaction.response.send_message("Clauses must be 600 characters or fewer.", ephemeral=True)
             return
+        worth = await self.db.get_driver_worth(guild.id, driver.id, division.value) or 0
+        range_lo, range_hi = await self.db.salary_range(guild.id, worth)
         season = await self.db.get_active_season(guild.id)
         contract_no = await self.db.count_contracts(guild.id) + 1
         offer = {
@@ -273,6 +288,7 @@ class Contracts(commands.Cog):
             "podium_bonus": podium_bonus, "pole_bonus": pole_bonus,
             "termination_fee": termination_fee, "clauses": clauses,
             "start_season": season,
+            "worth": worth, "suggested_weekly": (range_lo, range_hi),
         }
         if is_mod(interaction.user):
             sent_by = f"{interaction.user.display_name} — Moderator"
