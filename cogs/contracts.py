@@ -286,6 +286,19 @@ class Contracts(commands.Cog):
             if current in name.lower()
         ][:25]
 
+    @app_commands.command(name="cleargrid", description="[Mod] Season reset: remove every team assignment and contract.")
+    @mod_only()
+    async def cleargrid(self, interaction: discord.Interaction):
+        count = await self.db.clear_grid(interaction.guild_id)
+        await self.db.log_economy(
+            interaction.guild_id, None, "economy_admin",
+            f"Season reset: {count} team assignment(s) and all contracts cleared",
+        )
+        await interaction.response.send_message(
+            f"🧹 Season reset done — **{count}** team assignment(s) removed and every contract cleared. "
+            f"Everyone is now a free agent; hand out new deals with `/sendcontract`."
+        )
+
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team.")
     @app_commands.describe(
         member="Driver to transfer", division="Division", new_team="Team buying the driver",
