@@ -215,7 +215,7 @@ class Contracts(commands.Cog):
     @app_commands.command(name="sendcontract", description="Send a contract offer to a driver — they accept or decline.")
     @app_commands.describe(
         team="Team offering the contract", division="Division", driver="Driver receiving the offer",
-        salary="Annual salary (guideline: 0.3%-0.6% of driver worth per race week)",
+        salary="Annual salary (guideline: sliding % of driver worth — see /salaryrange)",
         duration="Contract length in seasons",
         role="Seat the contract is for (Driver or Reserve)",
         signing_bonus="One-off bonus paid at signing (default 0)",
@@ -764,11 +764,15 @@ class Contracts(commands.Cog):
                 f"${worth:,} → {money(lo)}–{money(hi)} per race week "
                 f"({money(lo * RACES_PER_SEASON)}–{money(hi * RACES_PER_SEASON)} per season)"
             )
+        top_pct = min(cfg["min_pct"], cfg["max_pct"])
+        cheap_pct = max(cfg["min_pct"], cfg["max_pct"])
         embed = discord.Embed(
-            title="📊 Suggested salary range",
+            title="📊 Suggested salary scale",
             description=(
-                f"Weekly salary guideline: **{cfg['min_pct']}%–{cfg['max_pct']}% of the driver's worth** "
-                "per race week.\nAdvisory only — any salary can still be signed."
+                f"Weekly salary = **worth × a % that slides with value**: "
+                f"{cheap_pct}% for the cheapest drivers, gliding down to {top_pct}% for the "
+                f"most valuable ($1M → $100M, smooth curve, no jumps).\n"
+                "Advisory only — any salary can still be signed."
             ),
             color=discord.Color.blurple(),
         )
@@ -776,10 +780,10 @@ class Contracts(commands.Cog):
         embed.set_footer(text="Change it with /setsalaryrange (mod)")
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="setsalaryrange", description="[Mod] Set the suggested salary range as % of driver worth per week.")
+    @app_commands.command(name="setsalaryrange", description="[Mod] Set salary %: min for top drivers, max for cheap drivers.")
     @app_commands.describe(
-        min_pct="Lower bound in percent of worth (e.g. 0.3)",
-        max_pct="Upper bound in percent of worth (e.g. 0.6)",
+        min_pct="Percent of worth for the most valuable drivers (e.g. 0.3)",
+        max_pct="Percent of worth for the cheapest drivers (e.g. 0.6)",
     )
     @mod_only()
     async def setsalaryrange(
@@ -792,9 +796,11 @@ class Contracts(commands.Cog):
             await interaction.response.send_message("Max % must be at least the min %.", ephemeral=True)
             return
         cfg = await self.db.set_salary_range_config(interaction.guild_id, min_pct, max_pct)
+        top_pct = min(cfg["min_pct"], cfg["max_pct"])
+        cheap_pct = max(cfg["min_pct"], cfg["max_pct"])
         await interaction.response.send_message(
-            f"✅ Suggested salary range set to **{cfg['min_pct']}%–{cfg['max_pct']}% of driver worth** "
-            "per race week. Shown on contract cards from now on."
+            f"✅ Salary scale set: **{cheap_pct}% of worth for cheap drivers, gliding down to "
+            f"{top_pct}% for top drivers** (smooth curve). Shown on contract cards from now on."
         )
 
     @app_commands.command(name="driversalaryrange", description="Show a driver's suggested salary range and bonuses from their worth.")

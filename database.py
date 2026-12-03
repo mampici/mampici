@@ -1,3 +1,5 @@
+import math
+
 import aiosqlite
 
 
@@ -817,13 +819,29 @@ class Database:
             await db.commit()
         return {"min_pct": min_pct, "max_pct": max_pct}
 
+    # Sliding salary scale: the % of worth a driver earns decreases smoothly as
+    # their value grows (log-interpolated between the two anchors, no jumps).
+    # max_pct applies to the cheapest drivers, min_pct to the most valuable ones.
+    SALARY_SLIDE_LOW = 1_000_000    # worth at which max_pct applies
+    SALARY_SLIDE_HIGH = 100_000_000  # worth at which min_pct applies
+    SALARY_BAND = 0.15  # suggested salary shown as +/- this share
+
     async def salary_range(self, guild_id: int, worth: int) -> tuple:
-        """Weekly salary range from driver value: config % of worth, rounded to $1K."""
+        """Suggested weekly salary from driver value on a sliding scale:
+        worth * pct(worth), pct sliding from max_pct (cheap) to min_pct (top).
+        Returns (lo, hi) = suggested +/- 15%, rounded to $1K."""
         if not worth or worth <= 0:
             return (0, 0)
         cfg = await self.get_salary_range_config(guild_id)
-        lo = max(1000, int(round(worth * cfg["min_pct"] / 100 / 1000.0)) * 1000)
-        hi = max(lo, int(round(worth * cfg["max_pct"] / 100 / 1000.0)) * 1000)
+        top_pct = min(cfg["min_pct"], cfg["max_pct"])
+        cheap_pct = max(cfg["min_pct"], cfg["max_pct"])
+        low, high = math.log10(self.SALARY_SLIDE_LOW), math.log10(self.SALARY_SLIDE_HIGH)
+        t = (math.log10(worth) - low) / (high - low)
+        t = min(1.0, max(0.0, t))
+        pct = cheap_pct + (top_pct - cheap_pct) * t
+        mid = worth * pct / 100
+        lo = max(1000, int(round(mid * (1 - self.SALARY_BAND) / 1000.0)) * 1000)
+        hi = max(lo, int(round(mid * (1 + self.SALARY_BAND) / 1000.0)) * 1000)
         return (lo, hi)
 
     async def get_contract(self, guild_id: int, user_id: int, division: int):
