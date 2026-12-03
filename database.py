@@ -210,6 +210,19 @@ class Database:
             )
             await db.execute(
                 """
+                CREATE TABLE IF NOT EXISTS team_finance (
+                    guild_id INTEGER NOT NULL,
+                    division INTEGER NOT NULL,
+                    team_name TEXT NOT NULL,
+                    weekly_funding INTEGER NOT NULL DEFAULT 0,
+                    weekly_running INTEGER NOT NULL DEFAULT 0,
+                    weekly_reserve INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (guild_id, division, team_name)
+                )
+                """
+            )
+            await db.execute(
+                """
                 CREATE TABLE IF NOT EXISTS economy_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     guild_id INTEGER NOT NULL,
@@ -2020,31 +2033,72 @@ class Database:
             row = await cursor.fetchone()
             return row[0] or 0
 
-    async def pay_team_weekly_costs(self, guild_id: int, division: int) -> list:
-        """Deduct weekly running cost + reserve costs from every team in the division.
-        Teams are allowed to go negative (debt). Returns [(team, cost, reserves, new_balance)]."""
-        costs = await self.get_team_costs(guild_id, division)
-        teams = await self.list_teams(guild_id, division)
-        results = []
-        for t in teams:
-            reserves = await self.count_reserves(guild_id, division, t["name"])
-            amount = costs["weekly_running"] + costs["weekly_reserve"] * reserves
-            new_balance = await self.change_team_balance(guild_id, t["name"], division, -amount)
-            results.append((t["name"], amount, reserves, new_balance))
-        return results
+    async def get_team_finance(self, guild_id: int, division: int, team_name: str) -> dict:
+        """Per-team weekly finance. Unset teams default to 0 funding / 0 costs."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT weekly_funding, weekly_running, weekly_reserve FROM team_finance "
+                "WHERE guild_id = ? AND division = ? AND LOWER(team_name) = LOWER(?)",
+                (guild_id, division, team_name),
+            )
+            row = await cursor.fetchone()
+            if row:
+                return dict(row)
+        return {"weekly_funding": 0, "weekly_running": 0, "weekly_reserve": 0}
 
-    async def apply_luxury_fee(self, guild_id: int, division: int) -> list:
-        costs = await self.get_team_costs(guild_id, division)
+    async def set_team_finance(
+        self, guild_id: int, division: int, team_name: str,
+        weekly_funding: int = None, weekly_running: int = None, weekly_reserve: int = None,
+    ) -> dict:
+        """Upsert a team's weekly finance. None fields keep their current value."""
+        current = await self.get_team_finance(guild_id, division, team_name)
+        if weekly_funding is not None:
+            current["weekly_funding"] = weekly_funding
+        if weekly_running is not None:
+            current["weekly_running"] = weekly_running
+        if weekly_reserve is not None:
+            current["weekly_reserve"] = weekly_reserve
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO team_finance (guild_id, division, team_name, weekly_funding, weekly_running, weekly_reserve)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, division, team_name) DO UPDATE SET
+                    weekly_funding = excluded.weekly_funding,
+                    weekly_running = excluded.weekly_running,
+                    weekly_reserve = excluded.weekly_reserve
+                """,
+                (
+                    guild_id, division, team_name,
+                    current["weekly_funding"], current["weekly_running"], current["weekly_reserve"],
+                ),
+            )
+            await db.commit()
+        return current
+
+    async def list_team_finance(self, guild_id: int, division: int) -> list:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM team_finance WHERE guild_id = ? AND division = ? ORDER BY team_name COLLATE NOCASE",
+                (guild_id, division),
+            )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def pay_team_weekly_finance(self, guild_id: int, division: int) -> list:
+        """Apply one week of per-team finance: + funding, - running cost, - reserve cost.
+        Unset teams pay/receive nothing. Teams may go negative (debt).
+        Returns [(team, funding, costs, reserves, new_balance)]."""
         teams = await self.list_teams(guild_id, division)
         results = []
         for t in teams:
-            excess = t["balance"] - costs["luxury_threshold"]
-            if excess <= 0:
-                results.append((t["name"], 0, t["balance"]))
-                continue
-            tax = int(excess * costs["luxury_rate"])
-            new_balance = await self.change_team_balance(guild_id, t["name"], division, -tax)
-            results.append((t["name"], tax, new_balance))
+            fin = await self.get_team_finance(guild_id, division, t["name"])
+            reserves = await self.count_reserves(guild_id, division, t["name"])
+            costs = fin["weekly_running"] + fin["weekly_reserve"] * reserves
+            delta = fin["weekly_funding"] - costs
+            new_balance = await self.change_team_balance(guild_id, t["name"], division, delta)
+            results.append((t["name"], fin["weekly_funding"], costs, reserves, new_balance))
         return results
 
 
