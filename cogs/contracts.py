@@ -1,4 +1,5 @@
 import discord
+import re
 from discord import app_commands, ui
 from discord.ext import commands
 
@@ -395,6 +396,112 @@ class Contracts(commands.Cog):
         embed.set_footer(
             text=f"{len(live)} driver(s) put back into teams \u2022 no contracts restored \u2014 use /sendcontract"
         )
+        await interaction.followup.send(embed=embed)
+
+    @staticmethod
+    def _clean_driver_name(raw: str) -> str:
+        name = raw.strip().strip("@").strip()
+        name = name.split("\u2502")[0]        # drop the "\u2502#number" part
+        name = name.split("/")[0].strip()      # drop role/team decorations
+        name = name.replace("\u2705", "").replace("(:", "(").strip()
+        name = name.split("(")[0].strip()      # drop trailing brackets
+        return re.sub(r"\s+", " ", name)
+
+    @app_commands.command(name="setgrid", description="[Mod] Assign a whole division's lineups from a pasted list: 'Team: Driver, Driver'.")
+    @app_commands.describe(
+        division="Division to assign",
+        grid="One team per line, e.g. 'McLaren: George, Calisto'",
+        clear="Clear this division's current lineups first (default: no)",
+    )
+    @app_commands.choices(division=DIVISION_CHOICES)
+    @mod_only()
+    async def setgrid(
+        self, interaction: discord.Interaction,
+        division: app_commands.Choice[int], grid: str, clear: bool = False,
+    ):
+        await interaction.response.defer()
+        guild = interaction.guild
+        if clear:
+            await self.db.clear_division_lineups(guild.id, division.value)
+        teams = {t["name"].lower(): t["name"] for t in await self.db.list_teams(guild.id, division.value)}
+        assigned, unknown_names, unknown_teams, skipped = [], [], [], []
+        used_members = set()
+        current_team = None
+
+        async def process_names(real_team, names_part):
+            for raw_name in re.split(r"[,;]", names_part):
+                name = self._clean_driver_name(raw_name)
+                if not name:
+                    continue
+                member = None
+                for m in guild.members:
+                    candidates = {
+                        (m.display_name or "").lower(),
+                        (m.name or "").lower(),
+                        (m.global_name or "").lower(),
+                    }
+                    if name.lower() in candidates:
+                        member = m
+                        break
+                if member is None:
+                    for m in guild.members:
+                        if m.id in used_members:
+                            continue
+                        if m.display_name.lower().startswith(name.lower()) or m.name.lower().startswith(name.lower()):
+                            member = m
+                            break
+                if member is None:
+                    unknown_names.append(f"{name} ({real_team})")
+                    continue
+                used_members.add(member.id)
+                await self.db.assign_division_team(guild.id, member.id, division.value, real_team, "driver")
+                emoji = get_team_emoji(guild, real_team)
+                assigned.append(f"{emoji} {member.mention} \u2192 **{real_team}**")
+
+        for raw in grid.splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            names_part = ""
+            if ":" in line:
+                header = re.match(r"^:([^:]+):\s*(.*)$", line)
+                if header:
+                    team_label, names_part = header.group(1), header.group(2)
+                else:
+                    team_label, _, names_part = line.partition(":")
+                    team_label = team_label.strip().strip(":")
+                current_team = team_label.replace("_", " ").strip()
+                real_team = teams.get(current_team.lower())
+                if not real_team:
+                    unknown_teams.append(current_team[:60])
+                    current_team = None
+                    continue
+                await process_names(real_team, names_part)
+            elif current_team and teams.get(current_team.lower()):
+                # driver-only line under the current team header
+                await process_names(teams.get(current_team.lower()), line)
+            else:
+                skipped.append(line[:80])
+
+        await self.db.log_economy(
+            guild.id, None, "economy_admin",
+            f"D{division.value} grid set: {len(assigned)} driver(s) assigned",
+        )
+        embed = discord.Embed(
+            title=f"\U0001F3C1 Division {division.value} grid set",
+            color=discord.Color.green() if assigned else discord.Color.orange(),
+        )
+        if assigned:
+            for chunk in chunk_lines(assigned):
+                embed.add_field(name="Assigned", value=chunk, inline=False)
+        if unknown_names:
+            for chunk in chunk_lines(unknown_names):
+                embed.add_field(name="\u26A0\uFE0F Couldn't match a member", value=chunk, inline=False)
+        if unknown_teams:
+            embed.add_field(name="\u26A0\uFE0F Unknown teams", value="\n".join(unknown_teams)[:1000], inline=False)
+        if skipped:
+            embed.add_field(name="Skipped lines", value="\n".join(skipped)[:1000], inline=False)
+        embed.set_footer(text=f"{len(assigned)} driver(s) assigned \u2022 everyone added as Driver role")
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team.")

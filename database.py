@@ -1043,6 +1043,16 @@ class Database:
             )
             await db.commit()
 
+    async def clear_division_lineups(self, guild_id: int, division: int) -> int:
+        """Remove every assignment in one division (contracts untouched)."""
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "DELETE FROM division_lineups WHERE guild_id = ? AND division = ?",
+                (guild_id, division),
+            )
+            await db.commit()
+            return cursor.rowcount
+
     async def delete_division_assignment(self, guild_id: int, user_id: int, division: int):
         async with aiosqlite.connect(self.path) as db:
             await db.execute(
