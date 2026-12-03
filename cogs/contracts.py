@@ -19,6 +19,22 @@ def money(amount: int) -> str:
     return f"${amount:,}"
 
 
+def chunk_lines(lines: list, limit: int = 1000) -> list:
+    """Split lines into chunks that fit an embed field."""
+    chunks, current = [], ""
+    for line in lines:
+        addition = line if not current else "\n" + line
+        if len(current) + len(addition) > limit:
+            if current:
+                chunks.append(current)
+            current = line
+        else:
+            current += addition
+    if current:
+        chunks.append(current)
+    return chunks or [""]
+
+
 class ContractOfferView(ui.View):
     """The contract card, styled after the original contract form."""
 
@@ -288,17 +304,79 @@ class Contracts(commands.Cog):
             if current in name.lower()
         ][:25]
 
-    @app_commands.command(name="cleargrid", description="[Mod] Season reset: remove every team assignment and contract.")
+    @app_commands.command(name="cleargrid", description="[Mod] Season reset: save the grid into history, then clear assignments + contracts.")
+    @app_commands.describe(season="Season the CURRENT grid belongs to (default: the active season)")
     @mod_only()
-    async def cleargrid(self, interaction: discord.Interaction):
-        count = await self.db.clear_grid(interaction.guild_id)
+    async def cleargrid(self, interaction: discord.Interaction, season: int = None):
+        active = await self.db.get_active_season(interaction.guild_id)
+        season = season or active
+        count = await self.db.clear_grid(interaction.guild_id, season)
         await self.db.log_economy(
             interaction.guild_id, None, "economy_admin",
-            f"Season reset: {count} team assignment(s) and all contracts cleared",
+            f"Season {season} grid archived \u2014 {count} team assignment(s) and all contracts cleared",
         )
         await interaction.response.send_message(
-            f"🧹 Season reset done — **{count}** team assignment(s) removed and every contract cleared. "
+            f"\U0001F9F9 Season {season} grid archived and cleared \u2014 **{count}** team assignment(s) removed, "
+            f"every contract cleared. The old grid is saved under Season {season} (view with `/pastgrid`).\n"
             f"Everyone is now a free agent; hand out new deals with `/sendcontract`."
+        )
+
+    @app_commands.command(name="pastgrid", description="View a past season's grid.")
+    @app_commands.describe(season="Season to view (leave out to list saved seasons)")
+    async def pastgrid(self, interaction: discord.Interaction, season: int = None):
+        if season is None:
+            seasons = await self.db.list_grid_seasons(interaction.guild_id)
+            if not seasons:
+                await interaction.response.send_message(
+                    "No saved grids yet \u2014 they're stored automatically when `/cleargrid` runs.", ephemeral=True
+                )
+                return
+            lines = [f"\U0001F4C5 Season {s}: **{n}** driver(s), **{t}** team(s)" for s, n, t in seasons]
+            await interaction.response.send_message(
+                "\U0001F5C4\uFE0F Saved grids:\n" + "\n".join(lines) + "\nUse `/pastgrid season:<n>` to view one."
+            )
+            return
+        rows = await self.db.get_grid_history(interaction.guild_id, season)
+        if not rows:
+            await interaction.response.send_message(
+                f"No saved grid for Season {season}.", ephemeral=True
+            )
+            return
+        embed = discord.Embed(
+            title=f"\U0001F5C4\uFE0F Season {season} grid",
+            color=discord.Color.blurple(),
+        )
+        for div in sorted({r["division"] for r in rows}):
+            div_rows = [r for r in rows if r["division"] == div]
+            by_team = {}
+            for r in div_rows:
+                by_team.setdefault(r["team_name"], []).append(r)
+            lines = []
+            for team, drivers in by_team.items():
+                emoji = get_team_emoji(interaction.guild, team)
+                names = ", ".join(
+                    (r["driver_name"] or f"<@{r['user_id']}>" ) + (" (reserve)" if r["role"] == "reserve" else "")
+                    for r in drivers
+                )
+                lines.append(f"{emoji} **{team}** \u2014 {names}")
+            for chunk in chunk_lines(lines):
+                embed.add_field(name=f"Division {div}", value=chunk, inline=False)
+        embed.set_footer(text=f"{len(rows)} driver(s) signed in Season {season}")
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="restoregrid", description="[Mod] Rebuild a season's grid from the signing log (one-time rescue for old seasons).")
+    @app_commands.describe(season="Season to tag the restored grid with, e.g. 1")
+    @mod_only()
+    async def restoregrid(self, interaction: discord.Interaction, season: int):
+        await interaction.response.defer()
+        restored = await self.db.restore_grid_from_log(interaction.guild_id, season)
+        await self.db.log_economy(
+            interaction.guild_id, None, "economy_admin",
+            f"Grid history restored from signing log for Season {season}: {restored} driver(s)",
+        )
+        await interaction.followup.send(
+            f"\U0001FA93 Restored **{restored}** driver(s) into the Season {season} grid history "
+            f"(view with `/pastgrid season:{season}`)."
         )
 
     @app_commands.command(name="transfer", description="[Mod] Transfer a signed driver to another team.")

@@ -210,6 +210,19 @@ class Database:
             )
             await db.execute(
                 """
+                CREATE TABLE IF NOT EXISTS grid_history (
+                    guild_id INTEGER NOT NULL,
+                    season INTEGER NOT NULL,
+                    division INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    team_name TEXT NOT NULL,
+                    role TEXT,
+                    PRIMARY KEY (guild_id, season, division, user_id)
+                )
+                """
+            )
+            await db.execute(
+                """
                 CREATE TABLE IF NOT EXISTS team_finance_entries (
                     guild_id INTEGER NOT NULL,
                     division INTEGER NOT NULL,
@@ -1038,13 +1051,102 @@ class Database:
             )
             await db.commit()
 
-    async def clear_grid(self, guild_id: int) -> int:
-        """Season reset: removes every team assignment and every contract."""
+    async def clear_grid(self, guild_id: int, season: int = None) -> int:
+        """Season reset: saves the current grid into grid_history (tagged with the
+        season, so past grids are never lost), then removes every team assignment
+        and every contract. Returns the number of assignments cleared."""
         async with aiosqlite.connect(self.path) as db:
+            if season is not None:
+                await db.execute(
+                    """
+                    INSERT OR REPLACE INTO grid_history
+                        (guild_id, season, division, user_id, team_name, role)
+                    SELECT guild_id, ?, division, user_id, team_name, role
+                    FROM division_lineups WHERE guild_id = ?
+                    """,
+                    (season, guild_id),
+                )
             await db.execute("DELETE FROM contracts WHERE guild_id = ?", (guild_id,))
             cursor = await db.execute("DELETE FROM division_lineups WHERE guild_id = ?", (guild_id,))
             await db.commit()
             return cursor.rowcount
+
+    async def get_grid_history(self, guild_id: int, season: int) -> list:
+        """A past season's grid: every driver that was signed that season."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT h.division, h.user_id, h.team_name, h.role, d.driver_name, d.number
+                FROM grid_history h
+                LEFT JOIN drivers d ON d.guild_id = h.guild_id AND d.user_id = h.user_id
+                WHERE h.guild_id = ? AND h.season = ?
+                ORDER BY h.division, h.team_name COLLATE NOCASE, h.role
+                """,
+                (guild_id, season),
+            )
+            return [dict(r) for r in await cursor.fetchall()]
+
+    async def list_grid_seasons(self, guild_id: int) -> list:
+        """Seasons that have a saved grid, with driver counts: [(season, drivers, teams)]."""
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                """
+                SELECT season, COUNT(*), COUNT(DISTINCT division || '|' || LOWER(team_name))
+                FROM grid_history WHERE guild_id = ? GROUP BY season ORDER BY season
+                """,
+                (guild_id,),
+            )
+            return [(r[0], r[1], r[2]) for r in await cursor.fetchall()]
+
+    async def restore_grid_from_log(self, guild_id: int, season: int) -> int:
+        """Rebuild a season's grid from the 'Signed for ... (Dn)' economy log entries
+        (latest entry per driver). Only for grids cleared before grid history existed.
+        Returns the number of drivers restored."""
+        import re
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT user_id, description FROM economy_log "
+                "WHERE guild_id = ? AND type = 'contract' AND description LIKE 'Signed for %' "
+                "ORDER BY id",
+                (guild_id,),
+            )
+            restored = 0
+            for row in await cursor.fetchall():
+                m = re.match(r"Signed for (.+) \(D(\d+)\)", row["description"] or "")
+                if not m:
+                    continue
+                team, division = m.group(1).strip(), int(m.group(2))
+                role_cur = await db.execute(
+                    "SELECT role FROM division_lineups WHERE guild_id = ? AND user_id = ? AND division = ?",
+                    (guild_id, row["user_id"], division),
+                )
+                live = await role_cur.fetchone()
+                if live:
+                    continue  # still signed now — do not snapshot a live assignment
+                existing_cur = await db.execute(
+                    "SELECT team_name FROM grid_history WHERE guild_id = ? AND season = ? "
+                    "AND user_id = ? AND division = ?",
+                    (guild_id, season, row["user_id"], division),
+                )
+                existing = await existing_cur.fetchone()
+                if existing and existing[0].lower() == team.lower():
+                    continue  # already stored identically
+                await db.execute(
+                    """
+                    INSERT OR REPLACE INTO grid_history
+                        (guild_id, season, division, user_id, team_name, role)
+                    VALUES (?, ?, ?, ?, ?, COALESCE(
+                        (SELECT role FROM grid_history WHERE guild_id = ? AND season = ?
+                         AND user_id = ? AND division = ?), 'driver'))
+                    """,
+                    (guild_id, season, division, row["user_id"], team,
+                     guild_id, season, row["user_id"], division),
+                )
+                restored += 1
+            await db.commit()
+            return restored
 
     async def get_division_team(self, guild_id: int, user_id: int, division: int):
         async with aiosqlite.connect(self.path) as db:
