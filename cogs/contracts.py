@@ -359,7 +359,7 @@ class Contracts(commands.Cog):
             + f"\n✍️ Salary: **{money(new_salary)}/week** ({money(new_salary * RACES_PER_SEASON)}/season)"
         )
 
-    @app_commands.command(name="terminate", description="[Mod] Terminate a driver's contract — real-life rules: team pays owed salary, quitting driver pays the fee.")
+    @app_commands.command(name="terminate", description="[Mod] Terminate a contract — team pays owed salary, quitting driver pays the fee.")
     @app_commands.describe(
         member="Driver to release", division="Division",
         paid_by="Who breaks the contract and pays the compensation",
