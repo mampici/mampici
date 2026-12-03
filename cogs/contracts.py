@@ -754,6 +754,49 @@ class Contracts(commands.Cog):
         embed.set_footer(text=f"{total} active contract(s) — /contracts division:N for wage bills")
         await interaction.response.send_message(embed=embed)
 
+    @app_commands.command(name="salaryrange", description="View the suggested weekly salary rule (a % range of driver worth).")
+    async def salaryrange(self, interaction: discord.Interaction):
+        cfg = await self.db.get_salary_range_config(interaction.guild_id)
+        examples = []
+        for worth in (150_000_000, 60_000_000, 25_000_000, 11_000_000):
+            lo, hi = await self.db.salary_range(interaction.guild_id, worth)
+            examples.append(
+                f"${worth:,} → {money(lo)}–{money(hi)} per race week "
+                f"({money(lo * RACES_PER_SEASON)}–{money(hi * RACES_PER_SEASON)} per season)"
+            )
+        embed = discord.Embed(
+            title="📊 Suggested salary range",
+            description=(
+                f"Weekly salary guideline: **{cfg['min_pct']}%–{cfg['max_pct']}% of the driver's worth** "
+                "per race week.\nAdvisory only — any salary can still be signed."
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(name="Examples", value="\n".join(examples), inline=False)
+        embed.set_footer(text="Change it with /setsalaryrange (mod)")
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="setsalaryrange", description="[Mod] Set the suggested salary range as % of driver worth per week.")
+    @app_commands.describe(
+        min_pct="Lower bound in percent of worth (e.g. 0.3)",
+        max_pct="Upper bound in percent of worth (e.g. 0.6)",
+    )
+    @mod_only()
+    async def setsalaryrange(
+        self,
+        interaction: discord.Interaction,
+        min_pct: app_commands.Range[float, 0.01, 100.0],
+        max_pct: app_commands.Range[float, 0.01, 100.0],
+    ):
+        if max_pct < min_pct:
+            await interaction.response.send_message("Max % must be at least the min %.", ephemeral=True)
+            return
+        cfg = await self.db.set_salary_range_config(interaction.guild_id, min_pct, max_pct)
+        await interaction.response.send_message(
+            f"✅ Suggested salary range set to **{cfg['min_pct']}%–{cfg['max_pct']}% of driver worth** "
+            "per race week. Shown on contract cards from now on."
+        )
+
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(Contracts(bot))
