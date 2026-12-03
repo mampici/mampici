@@ -1097,6 +1097,24 @@ class Database:
             )
             return [dict(r) for r in await cursor.fetchall()]
 
+    async def get_team_grid_history(self, guild_id: int, season: int, division: int, team_name: str) -> list:
+        """A past season's roster for one team (same columns as get_team_roster)."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT h.user_id, h.role, d.driver_name, d.number
+                FROM grid_history h
+                LEFT JOIN drivers d ON d.guild_id = h.guild_id AND d.user_id = h.user_id
+                WHERE h.guild_id = ? AND h.season = ? AND h.division = ?
+                  AND LOWER(h.team_name) = LOWER(?)
+                ORDER BY h.role, d.driver_name
+                """,
+                (guild_id, season, division, team_name),
+            )
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
     # Season 1 grid, hardcoded so the bot restores it by itself on boot.
     # Names are matched against the drivers table (case-insensitive).
     SEASON1_GRID = {

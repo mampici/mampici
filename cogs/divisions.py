@@ -146,6 +146,46 @@ class LineupSeasonView(discord.ui.View):
             self.add_item(LineupSeasonButton(self, self.season + 1, "Next Season ▶"))
 
 
+class TeamSeasonButton(discord.ui.Button):
+    def __init__(self, parent_view: "TeamNavView", target_season: int, label: str):
+        super().__init__(label=label, style=discord.ButtonStyle.primary, row=0)
+        self.parent_view = parent_view
+        self.target_season = target_season
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id != self.parent_view.viewer_id:
+            await interaction.response.send_message(
+                "Only the person who ran this command can navigate seasons.", ephemeral=True
+            )
+            return
+        self.parent_view.season = self.target_season
+        embed = await self.parent_view.cog.build_team_embed(
+            interaction.guild, self.parent_view.team_name, self.parent_view.division, self.target_season
+        )
+        self.parent_view.refresh_buttons()
+        await interaction.response.edit_message(embed=embed, view=self.parent_view)
+
+
+class TeamNavView(discord.ui.View):
+    def __init__(self, cog, team_name, division, viewer_id, season, min_season, max_season):
+        super().__init__(timeout=120)
+        self.cog = cog
+        self.team_name = team_name
+        self.division = division
+        self.viewer_id = viewer_id
+        self.season = season
+        self.min_season = min_season
+        self.max_season = max_season
+        self.refresh_buttons()
+
+    def refresh_buttons(self):
+        self.clear_items()
+        if self.season > self.min_season:
+            self.add_item(TeamSeasonButton(self, self.season - 1, "\u25c0 Previous Season"))
+        if self.season < self.max_season:
+            self.add_item(TeamSeasonButton(self, self.season + 1, "Next Season \u25b6"))
+
+
 class Divisions(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -269,28 +309,43 @@ class Divisions(commands.Cog):
         if err:
             await interaction.response.send_message(err, ephemeral=True)
             return
-        roster = await self.db.get_team_roster(interaction.guild_id, div, team_name)
         season = await self.db.get_active_season(interaction.guild_id)
+        min_season, max_season = await self.db.get_season_bounds(interaction.guild_id)
+        embed = await self.build_team_embed(interaction.guild, team_name, div, season)
+        view = TeamNavView(self, team_name, div, interaction.user.id, season, min_season, max_season)
+        await interaction.response.send_message(embed=embed, view=view)
+
+    async def build_team_embed(
+        self, guild: discord.Guild, team_name: str, div: int, season: int
+    ) -> discord.Embed:
+        active_season = await self.db.get_active_season(guild.id) if guild else 0
+        if season != active_season:
+            # Past season: roster from that season's saved grid.
+            roster = await self.db.get_team_grid_history(guild.id, season, div, team_name)
+        else:
+            roster = await self.db.get_team_roster(guild.id, div, team_name)
 
         total_points = total_wins = total_podiums = 0
         career_points_sum = 0
         lines = []
         for r in roster:
-            stats = await self.db.get_driver_division_stats(interaction.guild_id, r["user_id"], season, div)
-            career = await self.db.get_driver_career_totals(interaction.guild_id, r["user_id"])
+            stats = await self.db.get_driver_division_stats(guild.id, r["user_id"], season, div)
+            career = await self.db.get_driver_career_totals(guild.id, r["user_id"])
             total_points += stats["points"]
             total_wins += stats["wins"]
             total_podiums += stats["podiums"]
             career_points_sum += career["points"]
             name_label = r["driver_name"] or f"<@{r['user_id']}>"
             role_tag = " *(Reserve)*" if r.get("role") == "reserve" else ""
+            if r["driver_name"] is None:
+                name_label = f"Unknown driver ({r['user_id']})"
             lines.append(f"{name_label}{role_tag} — {fmt_num(stats['points'])} pts")
 
-        championships = await self.db.get_team_championship_count(interaction.guild_id, team_name, div)
-        wdc_count = await self.db.get_team_wdc_count(interaction.guild_id, team_name, div)
-        best_wcc, best_wcc_season = await self.db.get_team_best_wcc_record(interaction.guild_id, team_name, div)
-        tp_id = await self.db.get_team_tp(interaction.guild_id, team_name)
-        emoji = get_team_emoji(interaction.guild, team_name)
+        championships = await self.db.get_team_championship_count(guild.id, team_name, div)
+        wdc_count = await self.db.get_team_wdc_count(guild.id, team_name, div)
+        best_wcc, best_wcc_season = await self.db.get_team_best_wcc_record(guild.id, team_name, div)
+        tp_id = await self.db.get_team_tp(guild.id, team_name)
+        emoji = get_team_emoji(guild, team_name)
 
         embed = discord.Embed(title=f"{emoji} {team_name} — Division {div}", color=discord.Color.blue())
         embed.add_field(name="🧑‍💼 Team Principal", value=f"<@{tp_id}>" if tp_id else "None", inline=True)
@@ -311,8 +366,7 @@ class Divisions(commands.Cog):
         )
         embed.add_field(name="👥 Roster", value="\n".join(lines) if lines else "*Empty*", inline=False)
         embed.set_footer(text=f"Season {season}")
-
-        await interaction.response.send_message(embed=embed)
+        return embed
 
     # ---------------- Team Principals ----------------
 
