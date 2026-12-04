@@ -278,7 +278,7 @@ class Contracts(commands.Cog):
             await interaction.response.send_message("Clauses must be 600 characters or fewer.", ephemeral=True)
             return
         worth = await self.db.get_driver_worth(guild.id, driver.id, division.value) or 0
-        range_lo, range_hi = await self.db.salary_range(guild.id, worth)
+        range_lo, range_hi = await self.db.salary_range(guild.id, worth, division.value)
         season = await self.db.get_active_season(guild.id)
         contract_no = await self.db.count_contracts(guild.id) + 1
         offer = {
@@ -754,62 +754,80 @@ class Contracts(commands.Cog):
         embed.set_footer(text=f"{total} active contract(s) — /contracts division:N for wage bills")
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="salaryrange", description="View the suggested weekly salary rule (a % range of driver worth).")
-    async def salaryrange(self, interaction: discord.Interaction):
-        cfg = await self.db.get_salary_range_config(interaction.guild_id)
-        examples = []
-        for worth in (150_000_000, 60_000_000, 25_000_000, 11_000_000):
-            lo, hi = await self.db.salary_range(interaction.guild_id, worth)
-            examples.append(
-                f"${worth:,} → {money(lo)}–{money(hi)} per race week "
-                f"({money(lo * RACES_PER_SEASON)}–{money(hi * RACES_PER_SEASON)} per season)"
-            )
-        top_pct = min(cfg["min_pct"], cfg["max_pct"])
-        cheap_pct = max(cfg["min_pct"], cfg["max_pct"])
+    @app_commands.command(name="salaryrange", description="View the suggested salary scale per division (% of worth, slides with value).")
+    @app_commands.describe(division="Which division's scale to view (both if empty)")
+    @app_commands.choices(division=DIVISION_CHOICES)
+    async def salaryrange(self, interaction: discord.Interaction, division: app_commands.Choice[int] = None):
+        divisions = [division.value] if division else [1, 2]
         embed = discord.Embed(
             title="📊 Suggested salary scale",
             description=(
-                f"Weekly salary = **worth × a % that slides with value**: "
-                f"{cheap_pct}% for the cheapest drivers, gliding down to {top_pct}% for the "
-                f"most valuable ($1M → $100M, smooth curve, no jumps).\n"
+                "Weekly salary = **worth × a % that slides with value**: a higher % for "
+                "cheap drivers, gliding down to a lower % for the most valuable "
+                "($1M → $100M, smooth curve, no jumps).\n"
                 "Advisory only — any salary can still be signed."
             ),
             color=discord.Color.blurple(),
         )
-        embed.add_field(name="Examples", value="\n".join(examples), inline=False)
-        embed.set_footer(text="Change it with /setsalaryrange (mod)")
+        example_worths = (150_000_000, 60_000_000, 25_000_000, 11_000_000)
+        for div in divisions:
+            cfg = await self.db.get_salary_range_config(interaction.guild_id, div)
+            top_pct = min(cfg["min_pct"], cfg["max_pct"])
+            cheap_pct = max(cfg["min_pct"], cfg["max_pct"])
+            lines = [f"Scale: {cheap_pct}% (cheap) → {top_pct}% (top)"]
+            for worth in example_worths:
+                lo, hi = await self.db.salary_range(interaction.guild_id, worth, div)
+                lines.append(
+                    f"${worth:,} → {money(lo)}–{money(hi)} per race week "
+                    f"({money(lo * RACES_PER_SEASON)}–{money(hi * RACES_PER_SEASON)} per season)"
+                )
+            embed.add_field(name=f"Division {div}", value="\n".join(lines), inline=False)
+        embed.set_footer(text="Change it with /setsalaryrange (mod) — each division has its own scale")
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="setsalaryrange", description="[Mod] Set salary %: min for top drivers, max for cheap drivers.")
+    @app_commands.command(name="setsalaryrange", description="[Mod] Set a division's salary scale: min % for top drivers, max for cheap.")
     @app_commands.describe(
+        division="Which division's scale to set",
         min_pct="Percent of worth for the most valuable drivers (e.g. 0.3)",
         max_pct="Percent of worth for the cheapest drivers (e.g. 0.6)",
     )
+    @app_commands.choices(division=DIVISION_CHOICES)
     @mod_only()
     async def setsalaryrange(
         self,
         interaction: discord.Interaction,
+        division: app_commands.Choice[int],
         min_pct: app_commands.Range[float, 0.01, 100.0],
         max_pct: app_commands.Range[float, 0.01, 100.0],
     ):
         if max_pct < min_pct:
             await interaction.response.send_message("Max % must be at least the min %.", ephemeral=True)
             return
-        cfg = await self.db.set_salary_range_config(interaction.guild_id, min_pct, max_pct)
+        cfg = await self.db.set_salary_range_config(interaction.guild_id, min_pct, max_pct, division.value)
         top_pct = min(cfg["min_pct"], cfg["max_pct"])
         cheap_pct = max(cfg["min_pct"], cfg["max_pct"])
         await interaction.response.send_message(
-            f"✅ Salary scale set: **{cheap_pct}% of worth for cheap drivers, gliding down to "
-            f"{top_pct}% for top drivers** (smooth curve). Shown on contract cards from now on."
+            f"✅ Division {division.value} salary scale set: **{cheap_pct}% of worth for cheap "
+            f"drivers, gliding down to {top_pct}% for top drivers** (smooth curve). "
+            "Shown on contract cards from now on."
         )
 
     @app_commands.command(name="driversalaryrange", description="Show a driver's suggested salary range and bonuses from their worth.")
-    @app_commands.describe(driver="The driver to calculate for")
-    async def driversalaryrange(self, interaction: discord.Interaction, driver: discord.Member):
+    @app_commands.describe(driver="The driver to calculate for", division="Only show this division (default: all divisions with a worth)")
+    @app_commands.choices(division=DIVISION_CHOICES)
+    async def driversalaryrange(
+        self,
+        interaction: discord.Interaction,
+        driver: discord.Member,
+        division: app_commands.Choice[int] = None,
+    ):
         worths = await self.db.get_driver_worths(interaction.guild_id, driver.id)
+        if division:
+            worths = [(d, w) for d, w in worths if d == division.value]
         if not worths:
+            where = f" in Division {division.value}" if division else ""
             await interaction.response.send_message(
-                f"{driver.mention} has no worth set. Add one with `/adddriverworth` first.",
+                f"{driver.mention} has no worth set{where}. Add one with `/adddriverworth` first.",
                 ephemeral=True,
             )
             return
@@ -821,8 +839,8 @@ class Contracts(commands.Cog):
             title=f"📊 Suggested contract terms — {driver.display_name}",
             color=discord.Color.blurple(),
         )
-        for division, worth in worths:
-            lo, hi = await self.db.salary_range(interaction.guild_id, worth)
+        for div, worth in worths:
+            lo, hi = await self.db.salary_range(interaction.guild_id, worth, div)
             mid = (lo + hi) // 2
             value = (
                 f"💰 Worth: {money(worth)}\n"
@@ -833,7 +851,7 @@ class Contracts(commands.Cog):
                 f"⏱️ Pole bonus: ~{money(k(mid // 2))}\n"
                 f"🎁 Signing bonus: ~{money(k(mid * 2))} (one-off)"
             )
-            embed.add_field(name=f"Division {division}", value=value, inline=False)
+            embed.add_field(name=f"Division {div}", value=value, inline=False)
         embed.set_footer(
             text="Advisory only — every field is optional in /sendcontract and any amount can be signed."
         )

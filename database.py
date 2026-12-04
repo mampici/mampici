@@ -179,12 +179,40 @@ class Database:
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS salary_range_config (
-                    guild_id INTEGER PRIMARY KEY,
+                    guild_id INTEGER,
+                    division INTEGER,
                     min_pct REAL NOT NULL DEFAULT 0.3,
-                    max_pct REAL NOT NULL DEFAULT 0.6
+                    max_pct REAL NOT NULL DEFAULT 0.6,
+                    PRIMARY KEY (guild_id, division)
                 )
                 """
             )
+            # Migrate the old one-scale-per-guild table to per-division rows:
+            # the previous percentages carry over to Division 1 and Division 2.
+            cur = await db.execute("PRAGMA table_info(salary_range_config)")
+            cols = [r[1] for r in await cur.fetchall()]
+            if cols and "division" not in cols:
+                await db.execute(
+                    """
+                    CREATE TABLE salary_range_config_new (
+                        guild_id INTEGER,
+                        division INTEGER,
+                        min_pct REAL NOT NULL DEFAULT 0.3,
+                        max_pct REAL NOT NULL DEFAULT 0.6,
+                        PRIMARY KEY (guild_id, division)
+                    )
+                    """
+                )
+                for division in (1, 2):
+                    await db.execute(
+                        """
+                        INSERT INTO salary_range_config_new (guild_id, division, min_pct, max_pct)
+                        SELECT guild_id, ?, min_pct, max_pct FROM salary_range_config
+                        """,
+                        (division,),
+                    )
+                await db.execute("DROP TABLE salary_range_config")
+                await db.execute("ALTER TABLE salary_range_config_new RENAME TO salary_range_config")
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS licence_fee_config (
@@ -790,31 +818,33 @@ class Database:
         current = await self.get_driver_worth(guild_id, user_id, division) or 0
         return await self.set_division_worth(guild_id, user_id, division, current + delta)
 
-    async def get_salary_range_config(self, guild_id: int) -> dict:
+    async def get_salary_range_config(self, guild_id: int, division: int = 1) -> dict:
         async with aiosqlite.connect(self.path) as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
-                "SELECT min_pct, max_pct FROM salary_range_config WHERE guild_id = ?", (guild_id,)
+                "SELECT min_pct, max_pct FROM salary_range_config WHERE guild_id = ? AND division = ?",
+                (guild_id, division),
             )
             row = await cursor.fetchone()
             if row:
                 return dict(row)
             await db.execute(
-                "INSERT OR IGNORE INTO salary_range_config (guild_id, min_pct, max_pct) VALUES (?, 0.3, 0.6)",
-                (guild_id,),
+                "INSERT OR IGNORE INTO salary_range_config (guild_id, division, min_pct, max_pct) "
+                "VALUES (?, ?, 0.3, 0.6)",
+                (guild_id, division),
             )
             await db.commit()
         return {"min_pct": 0.3, "max_pct": 0.6}
 
-    async def set_salary_range_config(self, guild_id: int, min_pct: float, max_pct: float) -> dict:
+    async def set_salary_range_config(self, guild_id: int, min_pct: float, max_pct: float, division: int = 1) -> dict:
         async with aiosqlite.connect(self.path) as db:
             await db.execute(
                 """
-                INSERT INTO salary_range_config (guild_id, min_pct, max_pct) VALUES (?, ?, ?)
-                ON CONFLICT(guild_id) DO UPDATE SET
+                INSERT INTO salary_range_config (guild_id, division, min_pct, max_pct) VALUES (?, ?, ?, ?)
+                ON CONFLICT(guild_id, division) DO UPDATE SET
                     min_pct = excluded.min_pct, max_pct = excluded.max_pct
                 """,
-                (guild_id, min_pct, max_pct),
+                (guild_id, division, min_pct, max_pct),
             )
             await db.commit()
         return {"min_pct": min_pct, "max_pct": max_pct}
@@ -826,13 +856,14 @@ class Database:
     SALARY_SLIDE_HIGH = 100_000_000  # worth at which min_pct applies
     SALARY_BAND = 0.15  # suggested salary shown as +/- this share
 
-    async def salary_range(self, guild_id: int, worth: int) -> tuple:
+    async def salary_range(self, guild_id: int, worth: int, division: int = 1) -> tuple:
         """Suggested weekly salary from driver value on a sliding scale:
         worth * pct(worth), pct sliding from max_pct (cheap) to min_pct (top).
-        Returns (lo, hi) = suggested +/- 15%, rounded to $1K."""
+        Each division has its own scale. Returns (lo, hi) = suggested +/- 15%,
+        rounded to $1K."""
         if not worth or worth <= 0:
             return (0, 0)
-        cfg = await self.get_salary_range_config(guild_id)
+        cfg = await self.get_salary_range_config(guild_id, division)
         top_pct = min(cfg["min_pct"], cfg["max_pct"])
         cheap_pct = max(cfg["min_pct"], cfg["max_pct"])
         low, high = math.log10(self.SALARY_SLIDE_LOW), math.log10(self.SALARY_SLIDE_HIGH)
