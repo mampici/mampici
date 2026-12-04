@@ -8,6 +8,8 @@ from permissions import is_mod, mod_only
 from cogs.divisions import get_team_emoji
 
 RACES_PER_SEASON = 17
+BREAK_WEEKS = 2                      # weeks with no race — drivers are still paid
+PAY_WEEKS = RACES_PER_SEASON + BREAK_WEEKS  # 19 paid weeks per season
 OFFER_TIMEOUT = 60 * 60 * 48
 
 # Suggested win-bonus multiples of the weekly salary slide with driver value:
@@ -71,7 +73,7 @@ class ContractOfferView(ui.View):
         o = self.offer
         guild = self.cog.bot.get_guild(o.get("guild_id", 0))
         emoji = get_team_emoji(guild, o["team"]) if guild else ""
-        weekly = o["salary"] // RACES_PER_SEASON
+        weekly = o["salary"] // PAY_WEEKS
         role = "Reserve" if o.get("role") == "reserve" else "Driver"
         start_s, end_s = self._seasons()
 
@@ -97,7 +99,7 @@ class ContractOfferView(ui.View):
         )
         embed.add_field(name="\U0001F5D3\uFE0F Starts", value=f"Season {start_s}", inline=True)
         embed.add_field(name="\U0001F3C1 Ends", value=f"End of Season {end_s}", inline=True)
-        sal_value = f"{money(o['salary'])}\n\u21B3 {money(weekly)} per race week"
+        sal_value = f"{money(o['salary'])}\n\u21B3 {money(weekly)} per week \u2014 paid all season, breaks included"
         range_lo, range_hi = o.get("suggested_weekly") or (0, 0)
         if range_lo:
             if weekly < range_lo:
@@ -116,8 +118,8 @@ class ContractOfferView(ui.View):
                 name="\U0001F4CA Suggested range",
                 value=(
                     f"Worth: {money(o.get('worth') or 0)}\n"
-                    f"{money(range_lo)}\u2013{money(range_hi)} per race week\n"
-                    f"({money(range_lo * RACES_PER_SEASON)}\u2013{money(range_hi * RACES_PER_SEASON)} per season)"
+                    f"{money(range_lo)}\u2013{money(range_hi)} per week\n"
+                    f"({money(range_lo * PAY_WEEKS)}\u2013{money(range_hi * PAY_WEEKS)} per season)"
                 ),
                 inline=True,
             )
@@ -168,7 +170,7 @@ class ContractOfferView(ui.View):
         role = o.get("role") or "driver"
         await self.cog.db.assign_division_team(guild.id, o["driver"].id, o["division"], o["team"], role)
         await self.cog.db.upsert_contract(
-            guild.id, o["driver"].id, o["division"], o["salary"] // RACES_PER_SEASON,
+            guild.id, o["driver"].id, o["division"], o["salary"] // PAY_WEEKS,
             signing_bonus=o["signing_bonus"], win_bonus=o["win_bonus"],
             podium_bonus=o["podium_bonus"], pole_bonus=o["pole_bonus"],
             termination_fee=o["termination_fee"], duration=o["duration"],
@@ -582,7 +584,7 @@ class Contracts(commands.Cog):
         old_emoji = get_team_emoji(guild, old_team)
         await self.db.assign_division_team(guild.id, member.id, division.value, new_team, assignment["role"])
         if salary is not None:
-            await self.db.upsert_contract(guild.id, member.id, division.value, salary // RACES_PER_SEASON)
+            await self.db.upsert_contract(guild.id, member.id, division.value, salary // PAY_WEEKS)
         new_salary = await self.db.get_weekly_salary(guild.id, member.id, division.value)
         await self.db.log_economy(
             guild.id, member.id, "contract",
@@ -592,7 +594,7 @@ class Contracts(commands.Cog):
             f"🔁 {buyer_emoji} **{member.mention}** transfers {old_emoji} **{old_team}** → **{new_team}** (D{division.value}).\n"
             f"💵 {cost_breakdown} — {new_team} → {old_team}"
             + (f"\n🏟️ {new_team}: {money(buyer_balance)} • {old_team}: {money(old_balance)}" if fee else "")
-            + f"\n✍️ Salary: **{money(new_salary)}/week** ({money(new_salary * RACES_PER_SEASON)}/season)"
+            + f"\n✍️ Salary: **{money(new_salary)}/week** ({money(new_salary * PAY_WEEKS)}/season)"
         )
 
     @app_commands.command(name="terminate", description="[Mod] Terminate a contract — team pays owed salary, quitting driver pays the fee.")
@@ -626,7 +628,9 @@ class Contracts(commands.Cog):
         salary = await self.db.get_weekly_salary(guild.id, member.id, division.value)
         div_stats = await self.db.get_driver_division_stats(guild.id, member.id, season, division.value)
         races_left = max(0, RACES_PER_SEASON - int(div_stats.get("race_starts", 0) or 0))
-        remaining = salary * races_left
+        # paid weeks remaining: races left plus the share of break weeks still ahead
+        weeks_left = int(round(races_left * PAY_WEEKS / RACES_PER_SEASON))
+        remaining = salary * weeks_left
         contract_fee = (contract.get("termination_fee") or 0) if contract else 0
         who = paid_by.value if paid_by else "team"
         if who == "team":
@@ -635,7 +639,7 @@ class Contracts(commands.Cog):
             compensation = remaining
             breakdown = (
                 f"Owed by the team: remaining salary **{money(remaining)}** "
-                f"({races_left} races × {money(salary)})"
+                f"({races_left} races ≈ {weeks_left} paid weeks × {money(salary)})"
             )
         else:
             # Real-life rule: a driver breaking his contract pays damages —
@@ -647,7 +651,7 @@ class Contracts(commands.Cog):
                 compensation = int((worth + remaining) * 1.2)
                 breakdown = (
                     f"Breakdown: value {money(worth)} + remaining salary {money(remaining)} "
-                    f"({races_left} races × {money(salary)}) + 20% fee = **{money(compensation)}**"
+                    f"({races_left} races ≈ {weeks_left} paid weeks × {money(salary)}) + 20% fee = **{money(compensation)}**"
                 )
         if who == "team":
             payer, receiver = f"**{team}** (team balance)", f"{member.mention} (personal cash)"
@@ -710,7 +714,7 @@ class Contracts(commands.Cog):
                 clause_line = f"\n　 📜 Clauses: {contract['clauses']}" if contract.get("clauses") else ""
                 lines.append(
                     f"D{div}: {get_team_emoji(guild, a['team_name'])} **{a['team_name']}{tag}** — "
-                    f"{money(salary)}/week ({money(salary * RACES_PER_SEASON)}/season), "
+                    f"{money(salary)}/week ({money(salary * PAY_WEEKS)}/season), "
                     f"{duration} season(s){bonus}{term}{clause_line}"
                 )
             embed = discord.Embed(
@@ -785,8 +789,8 @@ class Contracts(commands.Cog):
             for worth in example_worths:
                 lo, hi = await self.db.salary_range(interaction.guild_id, worth, div)
                 lines.append(
-                    f"${worth:,} → {money(lo)}–{money(hi)} per race week "
-                    f"({money(lo * RACES_PER_SEASON)}–{money(hi * RACES_PER_SEASON)} per season)"
+                    f"${worth:,} → {money(lo)}–{money(hi)} per week "
+                    f"({money(lo * PAY_WEEKS)}–{money(hi * PAY_WEEKS)} per season)"
                 )
             embed.add_field(name=f"Division {div}", value="\n".join(lines), inline=False)
         embed.set_footer(text="Change it with /setsalaryrange (mod) — each division has its own scale")
@@ -859,7 +863,7 @@ class Contracts(commands.Cog):
             value = (
                 f"💰 Worth: {money(worth)}\n"
                 f"📊 Salary: {money(lo)}–{money(hi)} per race week "
-                f"({money(lo * RACES_PER_SEASON)}–{money(hi * RACES_PER_SEASON)} per season)\n"
+                f"({money(lo * PAY_WEEKS)}–{money(hi * PAY_WEEKS)} per season)\n"
                 f"🏆 Win bonus: ~{money(win)} (≈{win_mult:.1f}× weekly)\n"
                 f"🥈 Podium bonus: ~{money(podium)}\n"
                 f"⏱️ Pole bonus: ~{money(pole)}\n"
