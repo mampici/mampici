@@ -397,6 +397,22 @@ class Betting(commands.Cog):
             )
         await interaction.response.send_message("\n".join(lines)[:1990], ephemeral=True)
 
+    @app_commands.command(name="balance", description="Check your personal cash balance.")
+    async def balance(self, interaction: discord.Interaction):
+        me = await self.db.get_driver(interaction.guild_id, interaction.user.id)
+        if not me or not me.get("driver_name"):
+            await interaction.response.send_message(
+                "You don't have a driver profile yet, so no personal cash either. "
+                "Ask a mod to set one up with `/setdriver`.",
+                ephemeral=True,
+            )
+            return
+        cash = me.get("cash") or 0
+        await interaction.response.send_message(
+            f"\U0001F4B5 Your personal cash: **{money(cash)}**",
+            ephemeral=True,
+        )
+
     # ---------------- Mod commands ----------------
 
     async def _cash_target(self, interaction, member):
