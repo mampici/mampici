@@ -1,4 +1,5 @@
 import discord
+import math
 import re
 from discord import app_commands, ui
 from discord.ext import commands
@@ -8,6 +9,12 @@ from cogs.divisions import get_team_emoji
 
 RACES_PER_SEASON = 17
 OFFER_TIMEOUT = 60 * 60 * 48
+
+# Suggested win-bonus multiples of the weekly salary slide with driver value:
+# cheap drivers get a big multiple (win money is their incentive), stars a small
+# one (their wage is already huge) — like real F1 bonus clauses.
+WIN_MULT_CHEAP = 4.0   # x weekly salary for the cheapest drivers
+WIN_MULT_TOP = 1.5     # x weekly salary for the most valuable drivers
 
 DIVISION_CHOICES = [
     app_commands.Choice(name="Division 1", value=1),
@@ -842,13 +849,20 @@ class Contracts(commands.Cog):
         for div, worth in worths:
             lo, hi = await self.db.salary_range(interaction.guild_id, worth, div)
             mid = (lo + hi) // 2
+            # win multiple slides down as value rises (same anchors as the salary scale)
+            low, high = math.log10(self.db.SALARY_SLIDE_LOW), math.log10(self.db.SALARY_SLIDE_HIGH)
+            t = min(1.0, max(0.0, (math.log10(worth) - low) / (high - low)))
+            win_mult = WIN_MULT_CHEAP + (WIN_MULT_TOP - WIN_MULT_CHEAP) * t
+            win = k(mid * win_mult)
+            podium = k(win // 2)
+            pole = k(win // 4)
             value = (
                 f"💰 Worth: {money(worth)}\n"
                 f"📊 Salary: {money(lo)}–{money(hi)} per race week "
                 f"({money(lo * RACES_PER_SEASON)}–{money(hi * RACES_PER_SEASON)} per season)\n"
-                f"🏆 Win bonus: ~{money(k(mid * 2))}\n"
-                f"🥈 Podium bonus: ~{money(k(mid))}\n"
-                f"⏱️ Pole bonus: ~{money(k(mid // 2))}\n"
+                f"🏆 Win bonus: ~{money(win)} (≈{win_mult:.1f}× weekly)\n"
+                f"🥈 Podium bonus: ~{money(podium)}\n"
+                f"⏱️ Pole bonus: ~{money(pole)}\n"
                 f"🎁 Signing bonus: ~{money(k(mid * 2))} (one-off)"
             )
             embed.add_field(name=f"Division {div}", value=value, inline=False)
