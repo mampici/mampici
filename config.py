@@ -18,9 +18,17 @@ MOD_ROLE_NAMES = [
 ]
 
 # --- AI Q&A (optional) ---
-# Pick a provider with AI_PROVIDER. "mistral" has a free tier (no credit card, EU company).
+# The bot's ai.py is wired for OpenRouter (https://openrouter.ai — free tier, keys look like sk-or-v1-...).
+# Any OpenRouter key in AI_API_KEY is detected automatically; set AI_PROVIDER to use something else.
 # Presets: protocol, base URL, default model, how much remembered text to send per question, max answer tokens.
 AI_PRESETS = {
+    "openrouter": {
+        "protocol": "openai",
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "openai/gpt-4o",
+        "context_chars": 24_000,
+        "max_tokens": 2_500,
+    },
     "mistral": {
         "protocol": "openai",
         "base_url": "https://api.mistral.ai/v1",
@@ -55,6 +63,8 @@ AI_PRESETS = {
 
 AI_API_KEY = os.getenv("AI_API_KEY") or os.getenv("ANTHROPIC_API_KEY") or None
 _default_provider = "anthropic" if (os.getenv("ANTHROPIC_API_KEY") and not os.getenv("AI_API_KEY")) else "mistral"
+if AI_API_KEY and AI_API_KEY.startswith("sk-or-"):
+    _default_provider = "openrouter"  # OpenRouter keys always start with sk-or-
 AI_PROVIDER = (os.getenv("AI_PROVIDER") or _default_provider).strip().lower()
 _preset = AI_PRESETS.get(AI_PROVIDER, AI_PRESETS["openai"])  # unknown names behave like the generic one
 AI_PROTOCOL = _preset["protocol"]
