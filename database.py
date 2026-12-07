@@ -802,6 +802,65 @@ class Database:
             )
             return [(r[0], r[1]) for r in await cursor.fetchall()]
 
+    async def league_snapshot(self, guild_id: int, season: int) -> dict:
+        """Compact live league data for the AI assistant: the grid with season
+        stats, team balances, driver worths and contracts — the same data the
+        commands show. Returns dict with 'grid', 'teams', 'worths', 'contracts'."""
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            grid = await db.execute(
+                """
+                SELECT dl.division, dl.user_id, dl.team_name, dl.role,
+                       COALESCE(s.points, ss.points, 0) AS points,
+                       COALESCE(s.wins, ss.wins, 0) AS wins,
+                       COALESCE(s.podiums, ss.podiums, 0) AS podiums,
+                       COALESCE(s.race_starts, ss.race_starts, 0) AS race_starts,
+                       d.driver_name
+                FROM division_lineups dl
+                LEFT JOIN drivers d ON d.guild_id = dl.guild_id AND d.user_id = dl.user_id
+                LEFT JOIN driver_division_stats s
+                       ON s.guild_id = dl.guild_id AND s.user_id = dl.user_id
+                      AND s.season = ? AND s.division = dl.division
+                LEFT JOIN driver_season_stats ss
+                       ON ss.guild_id = dl.guild_id AND ss.user_id = dl.user_id
+                      AND ss.season = ?
+                WHERE dl.guild_id = ?
+                ORDER BY dl.division, points DESC, d.driver_name
+                """,
+                (season, season, guild_id),
+            )
+            teams = await db.execute(
+                "SELECT division, name, balance FROM teams WHERE guild_id = ? "
+                "ORDER BY division, balance DESC",
+                (guild_id,),
+            )
+            worths = await db.execute(
+                """
+                SELECT w.division, w.worth, d.driver_name
+                FROM driver_worth w
+                LEFT JOIN drivers d ON d.guild_id = w.guild_id AND d.user_id = w.user_id
+                WHERE w.guild_id = ?
+                ORDER BY w.division, w.worth DESC
+                """,
+                (guild_id,),
+            )
+            contracts = await db.execute(
+                """
+                SELECT c.division, c.weekly_salary, c.duration, d.driver_name
+                FROM contracts c
+                LEFT JOIN drivers d ON d.guild_id = c.guild_id AND d.user_id = c.user_id
+                WHERE c.guild_id = ?
+                ORDER BY c.division, c.weekly_salary DESC
+                """,
+                (guild_id,),
+            )
+            return {
+                "grid": [dict(r) for r in await grid.fetchall()],
+                "teams": [dict(r) for r in await teams.fetchall()],
+                "worths": [dict(r) for r in await worths.fetchall()],
+                "contracts": [dict(r) for r in await contracts.fetchall()],
+            }
+
     async def set_division_worth(self, guild_id: int, user_id: int, division: int, amount: int) -> int:
         async with aiosqlite.connect(self.path) as db:
             await db.execute(
