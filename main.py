@@ -2,6 +2,7 @@ import asyncio
 import logging
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from config import BOT_TOKEN, GUILD_ID
@@ -57,6 +58,23 @@ class RacingBot(commands.Bot):
 
     async def on_ready(self):
         logger.info(f"Logged in as {self.user} (ID: {self.user.id})")
+
+    async def on_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
+        """Global fallback so failed permission checks (and any crash) always
+        answer the user instead of dying silently in the console."""
+        message = None
+        if isinstance(error, app_commands.CheckFailure):
+            message = "\u26d4 You don't have permission to use this command."
+        else:
+            logger.exception("Error in /%s", interaction.command.qualified_name if interaction.command else "?", exc_info=error)
+            message = f"\u26a0\ufe0f Something went wrong: {error}"
+        try:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(message, ephemeral=True)
+            else:
+                await interaction.followup.send(message, ephemeral=True)
+        except Exception:
+            logger.exception("Failed to send the error message to the user")
 
 
 async def run():
