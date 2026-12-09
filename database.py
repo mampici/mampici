@@ -488,6 +488,14 @@ class Database:
                 )
                 """
             )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS poker_config (
+                    guild_id INTEGER PRIMARY KEY,
+                    buy_in INTEGER NOT NULL DEFAULT 10000
+                )
+                """
+            )
 
             # ---- In-place migrations: upgrade older databases without losing any data ----
             await self._add_missing_columns(
@@ -1756,6 +1764,25 @@ class Database:
                 ON CONFLICT(guild_id) DO UPDATE SET bets_channel_id = excluded.bets_channel_id
                 """,
                 (guild_id, channel_id),
+            )
+            await db.commit()
+
+    # ---------------- Poker ----------------
+
+    async def get_poker_buy_in(self, guild_id: int) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            async with db.execute(
+                "SELECT buy_in FROM poker_config WHERE guild_id = ?", (guild_id,)
+            ) as cur:
+                row = await cur.fetchone()
+            return int(row[0]) if row else 10_000
+
+    async def set_poker_buy_in(self, guild_id: int, amount: int) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "INSERT INTO poker_config (guild_id, buy_in) VALUES (?, ?) "
+                "ON CONFLICT(guild_id) DO UPDATE SET buy_in = excluded.buy_in",
+                (guild_id, int(amount)),
             )
             await db.commit()
 

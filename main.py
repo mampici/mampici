@@ -21,6 +21,7 @@ EXTENSIONS = [
     "cogs.superlicence",
     "cogs.economy",
     "cogs.contracts",
+    "cogs.poker",
     "cogs.ai",
 ]
 
