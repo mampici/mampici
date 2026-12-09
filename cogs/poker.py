@@ -265,7 +265,9 @@ class PokerTable:
                 f"You need {money(self.buy_in)} in cash to sit down (you have {money(cash)}). "
                 f"Check /balance.", ephemeral=True)
         await self.add_cash(interaction.user.id, -self.buy_in)
-        self.players.append(Player(interaction.user.id, interaction.user.display_name))
+        p = Player(interaction.user.id, interaction.user.display_name)
+        p.stack = self.buy_in  # the cash taken above becomes their table chips
+        self.players.append(p)
         await interaction.response.send_message(
             f"\U0001f0cf {interaction.user.display_name} sat down "
             f"(\u2212{money(self.buy_in)}). {len(self.players)}/{MAX_PLAYERS} seats taken.")
