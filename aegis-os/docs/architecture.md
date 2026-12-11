@@ -1,4 +1,4 @@
-# AegisOS Architecture
+# Xunil Architecture
 
 ## 1. Layer model
 
@@ -48,7 +48,7 @@ Update policy (user-controlled, enforced by us):
 
 ```
 UEFI firmware
-  └─ PK / KEK / db (AegisOS keys, or distro shim keys in dev)
+  └─ PK / KEK / db (Xunil keys, or distro shim keys in dev)
       └─ shim (signed)
           └─ GRUB (signed)
               └─ kernel + initramfs (signed)
@@ -57,7 +57,7 @@ UEFI firmware
                           └─ LUKS2 keyslot policy bound to PCRs 0,2,7
 ```
 
-- Dev builds sign with an AegisOS test key that the user enrolls once
+- Dev builds sign with an Xunil test key that the user enrolls once
   (`mokutil`/systemd-boot flow documented in docs/build.md).
 - TPM-sealed LUKS: `systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+2+7`.
   If bootloader, kernel, or Secure Boot policy changes → PCR values change →
@@ -90,12 +90,37 @@ Firewall, USBGuard, App permissions, Updates policy, Telemetry proof.
 Reads state via `pkexec`-gated helper scripts; never runs as root itself.
 
 ### workspace-profiles (Python daemon + CLI)
-Declarative profile files in /usr/share/aegis/profiles (also in profiles/ here).
+Declarative profile files in /usr/share/xunil/profiles (also in profiles/ here).
 On switch: applies power profile, enables/disables its service set, adjusts
 notification policy, theme, and startup apps. State kept in
-`~/.config/aegis/current-profile`.
+`~/.config/xunil/current-profile`.
 
-## 7. What we deliberately do NOT build
+## 7. The Xunil desktop experience (customization layer)
+
+Xunil does **not** replace Plasma — it heavily customizes it. A new desktop
+environment is a decade-scale project; a customization layer is a Phase-4-sized
+project with 95% of the visible identity payoff.
+
+What the Xunil desktop experience means, concretely:
+
+- **Global theme**: our own Plasma color scheme (dark default, light variant),
+  window decorations, Aurorae theme, icon pack, cursors
+- **Login screen**: a branded SDDM theme matching the desktop
+- **Defaults, opinionated**: animations, corner radius, transparency, panel
+  layout, dark mode everywhere, fonts, system sounds
+- **Universal search**: KRunner configured to cover apps, files, settings,
+  commands and the web in one place
+- **Workspace profiles**: the profile switcher drives theme + notifications +
+  power + services (see src/workspace-profiles)
+- **Consistency rule**: everything visible ships with one design language — no
+  mixed legacy UI (the Windows "Control Panel problem" cannot occur: we ship
+  only Plasma's Qt/Kirigami apps)
+
+Mechanism: shipped as a Plasma Global Theme package plus kdeglobals/SDDM config
+in `config/kde/`, applied at image build time and overridable by the user.
+Anything the user changes stays changed — we set defaults, not locks.
+
+## 8. What we deliberately do NOT build
 
 - File manager, task manager, search, app store — KDE ships excellent ones.
 - A display server or compositor — Wayland + KWin.

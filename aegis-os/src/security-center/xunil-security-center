@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Security Center (AegisOS Phase 2 v0.1 skeleton).
+"""Security Center (Xunil Phase 2 v0.1 skeleton).
 
 CLI mode now (no GUI dependency needed for CI/dev); PySide6 GUI added in Phase 2.
 Read-only posture checks first — actions come later, always via polkit helpers,
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -42,10 +43,26 @@ def check_encryption() -> Check:
     return Check("B1", "Full-disk encryption (LUKS2)", passed, "LUKS present" if passed else "no crypto_LUKS block device")
 
 
-def check_tpm() -> Check:
-    ok, out = _run(["systemd-cryptenroll", "--tpm2-device=list"])
-    passed = ok and "tpm" in out.lower()
-    return Check("B2", "TPM 2.0 present", passed, out.splitlines()[0] if out else "no TPM")
+def check_tpm_enrollment() -> Check:
+    """B2: a LUKS2 token of type systemd-tpm2 must exist on an encrypted device."""
+    ok, out = _run(["lsblk", "-o", "NAME,FSTYPE", "--json"])
+    if not ok:
+        return Check("B2", "LUKS key enrolled in TPM 2.0", False, f"lsblk failed: {out}")
+    devices = []
+    try:
+        for dev in json.loads(out)["blockdevices"]:
+            if dev.get("fstype") == "crypto_LUKS":
+                devices.append("/dev/" + dev["name"])
+    except (ValueError, KeyError):
+        return Check("B2", "LUKS key enrolled in TPM 2.0", False, "lsblk output unparsable")
+    if not devices:
+        return Check("B2", "LUKS key enrolled in TPM 2.0", False, "no LUKS device found")
+    for dev in devices:
+        ok, out = _run(["cryptsetup", "luksDump", dev])
+        if ok and "systemd-tpm2" in out:
+            return Check("B2", "LUKS key enrolled in TPM 2.0", True, f"tpm2 token on {dev}")
+    return Check("B2", "LUKS key enrolled in TPM 2.0", False,
+                 f"LUKS device(s) {devices} have no systemd-tpm2 token (run: systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+2+7)")
 
 
 def check_secure_boot() -> Check:
@@ -56,7 +73,12 @@ def check_secure_boot() -> Check:
 
 def check_firewall() -> Check:
     ok, out = _run(["firewall-cmd", "--state"])
-    return Check("N1", "firewalld active (default-deny)", ok, out)
+    if not (ok and out == "running"):
+        return Check("N1", "firewalld active (default-deny)", False, out or "not running")
+    ok, zone = _run(["firewall-cmd", "--get-default-zone"])
+    if ok and zone == "public":
+        return Check("N1", "firewalld active (default-deny)", True, "default zone: public")
+    return Check("N1", "firewalld active (default-deny)", False, f"unexpected default zone: {zone}")
 
 
 def check_ssh() -> Check:
@@ -67,10 +89,21 @@ def check_ssh() -> Check:
     return Check("N2", "SSH disabled", passed, out)
 
 
+USBGUARD_CONF = pathlib.Path("/etc/usbguard/usbguard-daemon.conf")
+
+
 def check_usbguard() -> Check:
     ok, out = _run(["systemctl", "is-active", "usbguard"])
-    passed = ok and out == "active"
-    return Check("D1", "USBGuard active (default-block)", passed, out)
+    if not (ok and out == "active"):
+        return Check("D1", "USBGuard active (default-block)", False, out or "not active")
+    try:
+        conf = USBGUARD_CONF.read_text()
+    except OSError:
+        return Check("D1", "USBGuard active (default-block)", False, "policy file missing")
+    if "ImplicitPolicyTarget=block" in conf:
+        return Check("D1", "USBGuard active (default-block)", True, "implicit policy: block")
+    return Check("D1", "USBGuard active (default-block)", False,
+                 "running but ImplicitPolicyTarget is not block")
 
 
 def check_abrt() -> Check:
@@ -84,7 +117,7 @@ def check_abrt() -> Check:
 CHECKS = [
     check_selinux,
     check_encryption,
-    check_tpm,
+    check_tpm_enrollment,
     check_secure_boot,
     check_firewall,
     check_ssh,
@@ -99,7 +132,7 @@ def posture() -> int:
     if "--json" in sys.argv:
         print(json.dumps({"score": score, "checks": [r.__dict__ for r in results]}, indent=2))
         return 0
-    print(f"AegisOS Security Posture: {score}/100\n")
+    print(f"Xunil Security Posture: {score}/100\n")
     for r in results:
         mark = "PASS" if r.passed else "FAIL"
         print(f"[{mark}] {r.control_id:<4} {r.description:<40} ({r.detail})")
@@ -107,7 +140,7 @@ def posture() -> int:
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(prog="aegis-security-center")
+    ap = argparse.ArgumentParser(prog="xunil-security-center")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.parse_args()
     raise SystemExit(posture())

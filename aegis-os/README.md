@@ -1,4 +1,4 @@
-# AegisOS
+# Xunil
 
 A privacy-first, security-hardened, bloat-free Linux distribution built on Fedora + KDE Plasma + Wayland.
 
@@ -11,9 +11,9 @@ A privacy-first, security-hardened, bloat-free Linux distribution built on Fedor
 
 ---
 
-## What AegisOS is (and is not)
+## What Xunil is (and is not)
 
-| AegisOS **is** | AegisOS **is not** |
+| Xunil **is** | Xunil **is not** |
 |---|---|
 | A carefully configured Fedora remix | A new kernel or new OS from scratch |
 | An immutable, rollback-capable system | A from-scratch desktop environment |

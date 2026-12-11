@@ -1,4 +1,4 @@
-# AegisOS Security Baseline
+# Xunil Security Baseline
 
 Every item below is **enabled by default** in the image. Each has a rationale and
 a verification command. If you can't verify it, it isn't done.
@@ -21,7 +21,7 @@ a verification command. If you can't verify it, it isn't done.
 | M1 | SELinux enforcing | Fedora default; never permissive in releases | `getenforce` → `Enforcing` |
 | M2 | Immutable /usr | Atomic image / `ostree` read-only | `test -w /usr && echo BAD` |
 | M3 | Flatpak sandbox default | No `--filesystem=home`, no `--device=all`, no `--allow=multiarch` grants in default installs | `flatpak permissions` review |
-| M4 | systemd sandboxing on our services | `ProtectSystem=strict`, `PrivateTmp=yes`, `ProtectHome=read-only`, `CapabilityBoundingSet=`, `NoNewPrivileges=yes` | `systemd-analyze security aegis-profiles.service` < 5 |
+| M4 | systemd sandboxing on our services | `ProtectSystem=strict`, `PrivateTmp=yes`, `ProtectHome=read-only`, `CapabilityBoundingSet=`, `NoNewPrivileges=yes` | `systemd-analyze security xunil-profiles.service` < 5 |
 | M5 | user namespaces restricted (sysctl) | `kernel.unprivileged_userns_clone=0` **unless** Flatpak/browser breakage observed — see note | sysctl check |
 
 > Note on M5: Chrome/Chromium and Flatpak rely on unprivileged userns for their
