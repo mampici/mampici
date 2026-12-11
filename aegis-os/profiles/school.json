@@ -1,0 +1,10 @@
+{
+  "name": "school",
+  "description": "Focus mode: strict do-not-disturb, minimal background activity",
+  "power_profile": "balanced",
+  "services_stop": ["steam", "bluetooth"],
+  "services_start": [],
+  "notifications": "dnd",
+  "startup_apps": [],
+  "theme": "light"
+}

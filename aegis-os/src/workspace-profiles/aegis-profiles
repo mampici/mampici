@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""workspace-profiles: declarative profile switching daemon (AegisOS, Phase 2 v0.1 skeleton).
+
+Profiles are JSON files in /usr/share/aegis/profiles (fallback: ./profiles for dev).
+Switching applies: power profile, service sets, notification policy, theme.
+Runs unprivileged; privileged actions go through a polkit-gated helper (Phase 2).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+PROFILE_DIRS = [
+    pathlib.Path("/usr/share/aegis/profiles"),
+    REPO_ROOT / "profiles",
+]
+STATE_FILE = pathlib.Path.home() / ".config/aegis/current-profile"
+
+NOTIFICATION_POLICIES = {"normal", "dnd", "suppress-all"}
+
+
+def load_profile(name: str) -> dict:
+    for d in PROFILE_DIRS:
+        p = d / f"{name}.json"
+        if p.exists():
+            return json.loads(p.read_text())
+    raise SystemExit(f"profile not found: {name}")
+
+
+def _run(cmd: list[str], required: bool = False) -> int:
+    if not shutil.which(cmd[0]):
+        if required:
+            print(f"missing tool: {cmd[0]}", file=sys.stderr)
+            return 1
+        return 0
+    return subprocess.run(cmd, check=False).returncode
+
+
+def apply_power_profile(profile: dict) -> None:
+    pp = profile.get("power_profile")
+    if pp:
+        _run(["powerprofilesctl", "set", pp])
+
+
+def apply_services(profile: dict) -> None:
+    for unit in profile.get("services_stop", []):
+        _run(["systemctl", "--user", "stop", unit])
+    for unit in profile.get("services_start", []):
+        _run(["systemctl", "--user", "start", unit])
+    # system-level units need polkit authorization (Phase 2 helper)
+    for unit in profile.get("services_stop_system", []):
+        _run(["pkexec", "systemctl", "stop", unit])
+
+
+def apply_notifications(profile: dict) -> None:
+    policy = profile.get("notifications", "normal")
+    if policy not in NOTIFICATION_POLICIES:
+        return
+    # Phase 2: wire to plasma-notifyrc; v0.1 stores intent only
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    state["notification_policy"] = policy
+    STATE_FILE.write_text(json.dumps(state))
+
+
+def apply_theme(profile: dict) -> None:
+    theme = profile.get("theme")
+    if theme:
+        _run(["plasma-apply-colorscheme", f"Breeze{theme.capitalize()}"])
+
+
+def switch(name: str) -> int:
+    profile = load_profile(name)
+    apply_power_profile(profile)
+    apply_services(profile)
+    apply_notifications(profile)
+    apply_theme(profile)
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    state["current"] = name
+    STATE_FILE.write_text(json.dumps(state, indent=2))
+    print(f"profile switched: {name}")
+    return 0
+
+
+def current() -> int:
+    if STATE_FILE.exists():
+        print(json.loads(STATE_FILE.read_text()).get("current", "unknown"))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="aegis-profiles")
+    ap.add_argument("command", choices=["switch", "current", "list"])
+    ap.add_argument("profile", nargs="?")
+    args = ap.parse_args()
+    if args.command == "list":
+        for d in PROFILE_DIRS:
+            if d.exists():
+                for p in sorted(d.glob("*.json")):
+                    print(p.stem)
+        return 0
+    if args.command == "current":
+        return current()
+    if not args.profile:
+        ap.error("switch requires a profile name")
+    return switch(args.profile)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

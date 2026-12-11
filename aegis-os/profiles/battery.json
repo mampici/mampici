@@ -1,0 +1,10 @@
+{
+  "name": "battery",
+  "description": "Max battery life: power-saver governor, all optional services off",
+  "power_profile": "power-saver",
+  "services_stop": ["bluetooth", "fwupd.service", "snapper-timer.timer"],
+  "services_start": [],
+  "notifications": "normal",
+  "startup_apps": [],
+  "theme": "dark"
+}

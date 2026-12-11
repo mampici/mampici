@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Security Center (AegisOS Phase 2 v0.1 skeleton).
+
+CLI mode now (no GUI dependency needed for CI/dev); PySide6 GUI added in Phase 2.
+Read-only posture checks first — actions come later, always via polkit helpers,
+never as a root GUI.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+
+
+@dataclass
+class Check:
+    control_id: str
+    description: str
+    passed: bool
+    detail: str
+
+
+def _run(cmd: list[str]) -> tuple[bool, str]:
+    if not shutil.which(cmd[0]):
+        return False, f"{cmd[0]} not installed"
+    p = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return p.returncode == 0, (p.stdout.strip() or p.stderr.strip())
+
+
+def check_selinux() -> Check:
+    ok, out = _run(["getenforce"])
+    passed = ok and out == "Enforcing"
+    return Check("M1", "SELinux enforcing", passed, out)
+
+
+def check_encryption() -> Check:
+    ok, out = _run(["lsblk", "-o", "FSTYPE", "--json"])
+    passed = ok and "crypto_LUKS" in out
+    return Check("B1", "Full-disk encryption (LUKS2)", passed, "LUKS present" if passed else "no crypto_LUKS block device")
+
+
+def check_tpm() -> Check:
+    ok, out = _run(["systemd-cryptenroll", "--tpm2-device=list"])
+    passed = ok and "tpm" in out.lower()
+    return Check("B2", "TPM 2.0 present", passed, out.splitlines()[0] if out else "no TPM")
+
+
+def check_secure_boot() -> Check:
+    ok, out = _run(["mokutil", "--sb-state"])
+    passed = ok and "SecureBoot enabled" in out
+    return Check("B4", "Secure Boot enabled", passed, out)
+
+
+def check_firewall() -> Check:
+    ok, out = _run(["firewall-cmd", "--state"])
+    return Check("N1", "firewalld active (default-deny)", ok, out)
+
+
+def check_ssh() -> Check:
+    ok, out = _run(["systemctl", "is-enabled", "sshd"])
+    if not shutil.which("systemctl"):
+        return Check("N2", "SSH disabled", False, "cannot verify (no systemctl)")
+    passed = not ok or "enabled" not in out
+    return Check("N2", "SSH disabled", passed, out)
+
+
+def check_usbguard() -> Check:
+    ok, out = _run(["systemctl", "is-active", "usbguard"])
+    passed = ok and out == "active"
+    return Check("D1", "USBGuard active (default-block)", passed, out)
+
+
+def check_abrt() -> Check:
+    if not shutil.which("systemctl"):
+        return Check("T2", "Crash reporting disabled", False, "cannot verify (no systemctl)")
+    ok, out = _run(["systemctl", "is-enabled", "abrtd"])
+    passed = not ok or "enabled" not in out
+    return Check("T2", "Crash reporting disabled", passed, out)
+
+
+CHECKS = [
+    check_selinux,
+    check_encryption,
+    check_tpm,
+    check_secure_boot,
+    check_firewall,
+    check_ssh,
+    check_usbguard,
+    check_abrt,
+]
+
+
+def posture() -> int:
+    results = [c() for c in CHECKS]
+    score = sum(1 for r in results if r.passed) * 100 // len(results)
+    if "--json" in sys.argv:
+        print(json.dumps({"score": score, "checks": [r.__dict__ for r in results]}, indent=2))
+        return 0
+    print(f"AegisOS Security Posture: {score}/100\n")
+    for r in results:
+        mark = "PASS" if r.passed else "FAIL"
+        print(f"[{mark}] {r.control_id:<4} {r.description:<40} ({r.detail})")
+    return 0 if score >= 80 else 1
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(prog="aegis-security-center")
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.parse_args()
+    raise SystemExit(posture())
