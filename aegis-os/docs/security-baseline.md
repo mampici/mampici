@@ -3,6 +3,57 @@
 Every item below is **enabled by default** in the image. Each has a rationale and
 a verification command. If you can't verify it, it isn't done.
 
+## Status legend — trust levels for every control
+
+- **implemented** — code + config in this repo, and the Security Center check exists
+- **configured** — config ships in the image, but the Verify command has not run on a built image
+- **planned** — designed here, not built
+- **tested** — the Verify command passed on a built image. **Nothing has this status yet.**
+
+A control may never be advertised above its status. Score output in the Security
+Center treats `mandatory` controls differently from `advisory` ones (see below).
+
+| # | Status | Note |
+|---|---|---|
+| B1 | configured | encrypted-Btrfs guided default via `interactive-defaults.ks`; user could still uncheck it in the UI (recorded as explicit downgrade); passphrase is user-set |
+| B2 | planned | first-boot TPM enrollment service not built yet |
+| B3 | configured | LUKS2 keyslot + passphrase flow via installer default |
+| B4 | planned | signing infra pending (sbctl alone is not a setup) |
+| B5 | planned | kernel lockdown args not in image build yet |
+| B6 | planned | depends on B5 |
+| M1 | implemented | SELinux enforcing in kickstart + interactive defaults; check exists |
+| M2 | planned | lands with ADR-0001 Atomic migration |
+| M3 | configured | Flatpak-first; no permissive grants shipped |
+| M4 | planned | our services not systemd-hardened yet |
+| M5 | decided | userns kept for browsers/Flatpak; compensated by SELinux |
+| N1 | implemented | firewalld default-deny config + policy-aware check |
+| N2 | implemented | sshd disabled+masked in kickstart; check exists |
+| N3 | planned | DoT scheduled v2 |
+| N4 | planned | MAC randomization config not shipped yet |
+| N5 | planned | v2 research |
+| D1 | configured | USBGuard config ships (default-block); first-boot rule generation not built |
+| D2 | planned | screen-lock enforcement defaults not shipped |
+| D3 | planned | IOMMU kernel args not shipped |
+| D4 | planned | thunderbolt policy not shipped |
+| U1 | implemented | local accounts only, no account wizard |
+| U2 | implemented | wheel+sudo defaults; sshd masked |
+| U3 | configured | microcode packages in base |
+| U4 | configured | offline update policy pending Atomic migration |
+| U5 | configured | snapper ships; snapshot-on-update pending Atomic |
+| U6 | configured | fstrim.timer standard on Fedora |
+| U7 | implemented | compiler exclusions in kickstart + verify hook |
+| T1 | configured | audit table is the design commitment; no image tested yet |
+| T2 | implemented | abrt excluded + masked; check exists |
+| T3 | implemented | dnf countme=false + verify hook |
+| T4 | implemented | only Fedora repos in kickstart |
+| T5 | configured | chrony + pool default |
+
+Severities used by the Security Center:
+
+- **mandatory** — the system is not considered secure without it: `B1`, `B2`, `B4`, `M1`, `N1`
+- **important** — expected on every machine: `N2`, `D1`, `T2`
+- **advisory** — best-effort context: everything else
+
 ## Boot & disk
 
 | # | Control | Implementation | Verify |

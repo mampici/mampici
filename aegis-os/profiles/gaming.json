@@ -2,8 +2,9 @@
   "name": "gaming",
   "description": "Max performance: suspend background services, performance CPU governor",
   "power_profile": "performance",
-  "services_stop": ["bluetooth", "snapper-timer.timer", "fwupd.service"],
+  "services_stop": [],
   "services_start": [],
+  "services_stop_system": ["bluetooth.service", "snapper-timer.timer", "fwupd.service"],
   "notifications": "suppress-all",
   "startup_apps": ["steam"],
   "theme": "dark"

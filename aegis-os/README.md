@@ -29,7 +29,8 @@ configuration, the integration, and the two tools that are genuinely missing
 
 | Component | Technology | Why |
 |---|---|---|
-| Base | Fedora (Atomic/Silverblue recommended) | SELinux enforcing by default, fast kernel/microcode updates, signed boot chain, atomic updates + rollback |
+| Base | Fedora Atomic (bootc) — see [ADR-0001](docs/decisions/0001-atomic-vs-package-base.md) | SELinux enforcing by default, fast kernel/microcode updates, signed boot chain, atomic updates + rollback |
+| Current build (Step-1 bridge) | Package-based Fedora via livemedia-creator | Validates kickstart + baseline in VMs while the Atomic pipeline lands |
 | Desktop | KDE Plasma | Most complete feature set (taskbar, search, dark mode, personalization) = least code to write |
 | Display | Wayland | Memory isolation between windows, no legacy X11 attack surface |
 | Filesystem | Btrfs | Snapshots → system restore + pre-update snapshots |
@@ -60,6 +61,15 @@ docs/        Architecture, security baseline, telemetry audit, roadmap
 profiles/    Workspace profile definitions (gaming, productivity, ...)
 src/         Our tools: Security Center, Workspace Profiles daemon
 ```
+
+## Implementation status (read this before trusting any claim above)
+
+Nothing in this repository has produced a tested image yet. The project tracks
+four honest states — **implemented** (code+config in repo), **configured**
+(config shipped, needs image verification), **tested** (passed its Verify
+command on a built image — none yet), **planned** (designed only). Per-control
+status lives at the top of [docs/security-baseline.md](docs/security-baseline.md);
+architecture decisions live in [docs/decisions/](docs/decisions/).
 
 ## Build the ISO
 

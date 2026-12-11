@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""workspace-profiles: declarative profile switching daemon (Xunil, Phase 2 v0.1 skeleton).
+"""xunil-profiles: workspace profile switching (v0.2 prototype).
 
-Profiles are JSON files in /usr/share/xunil/profiles (fallback: ./profiles for dev).
-Switching applies: power profile, service sets, notification policy, theme.
-Runs unprivileged; privileged actions go through a polkit-gated helper (Phase 2).
+Honest scope (from the project review):
+- Power profile, user services, allowlisted system services, Plasma color
+  scheme, notification policy (kwriteconfig), autostart entries — all wired.
+- System service operations are restricted to an allowlist; profile files
+  cannot stop arbitrary units.
+- Every operation failure is collected and reported; exit code is non-zero
+  when any operation failed.
+- State is stored under ~/.config/xunil/.
+
+Privileged actions use pkexec (polkit policy ships with the desktop package).
 """
 from __future__ import annotations
 
@@ -19,9 +26,20 @@ PROFILE_DIRS = [
     pathlib.Path("/usr/share/xunil/profiles"),
     REPO_ROOT / "profiles",
 ]
-STATE_FILE = pathlib.Path.home() / ".config/xunil/current-profile"
+STATE_DIR = pathlib.Path.home() / ".config/xunil"
+STATE_FILE = STATE_DIR / "current-profile"
+AUTOSTART_DIR = pathlib.Path.home() / ".config/autostart"
 
 NOTIFICATION_POLICIES = {"normal", "dnd", "suppress-all"}
+
+# Only these system units may be touched by profile switching, ever.
+SYSTEM_UNIT_ALLOWLIST = {
+    "bluetooth.service",
+    "fwupd.service",
+    "snapper-timer.timer",
+}
+
+AUTOSTART_PREFIX = "xunil-autostart-"
 
 
 def load_profile(name: str) -> dict:
@@ -32,65 +50,134 @@ def load_profile(name: str) -> dict:
     raise SystemExit(f"profile not found: {name}")
 
 
-def _run(cmd: list[str], required: bool = False) -> int:
+def _run(cmd: list[str]) -> tuple[bool, str]:
     if not shutil.which(cmd[0]):
-        if required:
-            print(f"missing tool: {cmd[0]}", file=sys.stderr)
-            return 1
-        return 0
-    return subprocess.run(cmd, check=False).returncode
+        return False, f"{cmd[0]} not installed"
+    p = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    ok = p.returncode == 0
+    return ok, (p.stdout.strip() or p.stderr.strip() or ("ok" if ok else "failed"))
 
 
-def apply_power_profile(profile: dict) -> None:
+class Reporter:
+    def __init__(self) -> None:
+        self.failures: list[str] = []
+
+    def report(self, what: str, ok: bool, detail: str) -> None:
+        if ok:
+            print(f"  ok      {what}")
+        else:
+            print(f"  FAILED  {what} ({detail})")
+            self.failures.append(f"{what}: {detail}")
+
+
+def apply_power_profile(profile: dict, rep: Reporter) -> None:
     pp = profile.get("power_profile")
-    if pp:
-        _run(["powerprofilesctl", "set", pp])
+    if not pp:
+        return
+    ok, detail = _run(["powerprofilesctl", "set", pp])
+    rep.report(f"power profile -> {pp}", ok, detail)
 
 
-def apply_services(profile: dict) -> None:
+def apply_user_services(profile: dict, rep: Reporter) -> None:
     for unit in profile.get("services_stop", []):
-        _run(["systemctl", "--user", "stop", unit])
+        ok, detail = _run(["systemctl", "--user", "stop", unit])
+        rep.report(f"user service stop {unit}", ok, detail)
     for unit in profile.get("services_start", []):
-        _run(["systemctl", "--user", "start", unit])
-    # system-level units need polkit authorization (Phase 2 helper)
-    for unit in profile.get("services_stop_system", []):
-        _run(["pkexec", "systemctl", "stop", unit])
+        ok, detail = _run(["systemctl", "--user", "start", unit])
+        rep.report(f"user service start {unit}", ok, detail)
 
 
-def apply_notifications(profile: dict) -> None:
+def apply_system_services(profile: dict, rep: Reporter) -> None:
+    for action, key in (("stop", "services_stop_system"), ("start", "services_start_system")):
+        for unit in profile.get(key, []):
+            if unit not in SYSTEM_UNIT_ALLOWLIST:
+                rep.report(f"system service {action} {unit}", False,
+                           f"unit not in allowlist {sorted(SYSTEM_UNIT_ALLOWLIST)}")
+                continue
+            ok, detail = _run(["pkexec", "systemctl", action, unit])
+            rep.report(f"system service {action} {unit}", ok, detail)
+
+
+def apply_notifications(profile: dict, rep: Reporter) -> None:
     policy = profile.get("notifications", "normal")
     if policy not in NOTIFICATION_POLICIES:
+        rep.report(f"notification policy '{policy}'", False, f"must be one of {sorted(NOTIFICATION_POLICIES)}")
         return
-    # Phase 2: wire to plasma-notifyrc; v0.1 stores intent only
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
-    state["notification_policy"] = policy
-    STATE_FILE.write_text(json.dumps(state))
+    enabled = "true" if policy in ("dnd", "suppress-all") else "false"
+    tool = shutil.which("kwriteconfig6") or shutil.which("kwriteconfig5")
+    if not tool:
+        rep.report("notification policy", False, "kwriteconfig not installed")
+        return
+    ok, detail = _run([tool, "--file", "plasma_workspace.notifyrc",
+                       "--group", "DoNotDisturb", "--key", "enabled", enabled])
+    rep.report(f"notification policy -> {policy}", ok, detail)
+    _run(["dbus-send", "--session", "--dest=org.kde.plasma.notifications",
+          "--type=method_call", "/org/kde/plasma/notifications",
+          "org.kde.plasma.notifications.reparseConfiguration"])
 
 
-def apply_theme(profile: dict) -> None:
+def apply_theme(profile: dict, rep: Reporter) -> None:
     theme = profile.get("theme")
-    if theme:
-        _run(["plasma-apply-colorscheme", f"Breeze{theme.capitalize()}"])
+    if not theme:
+        return
+    ok, detail = _run(["plasma-apply-colorscheme", f"Breeze{theme.capitalize()}"])
+    rep.report(f"color scheme -> Breeze {theme}", ok, detail)
+
+
+def apply_startup_apps(profile: dict, rep: Reporter) -> None:
+    wanted = set(profile.get("startup_apps", []))
+    AUTOSTART_DIR.mkdir(parents=True, exist_ok=True)
+    for f in AUTOSTART_DIR.glob(f"{AUTOSTART_PREFIX}*.desktop"):
+        app = f.stem[len(AUTOSTART_PREFIX):]
+        if app not in wanted:
+            try:
+                f.unlink()
+            except OSError as e:
+                rep.report(f"autostart remove {app}", False, str(e))
+    for app in sorted(wanted):
+        entry = AUTOSTART_DIR / f"{AUTOSTART_PREFIX}{app}.desktop"
+        if not entry.exists():
+            entry.write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                f"Name=Xunil profile autostart: {app}\n"
+                f"Exec={app}\n"
+                "X-XunilManaged=true\n"
+            )
+            rep.report(f"autostart add {app}", True, "ok")
 
 
 def switch(name: str) -> int:
     profile = load_profile(name)
-    apply_power_profile(profile)
-    apply_services(profile)
-    apply_notifications(profile)
-    apply_theme(profile)
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
-    state["current"] = name
-    STATE_FILE.write_text(json.dumps(state, indent=2))
-    print(f"profile switched: {name}")
+    rep = Reporter()
+    print(f"switching to profile '{name}':")
+    apply_power_profile(profile, rep)
+    apply_user_services(profile, rep)
+    apply_system_services(profile, rep)
+    apply_notifications(profile, rep)
+    apply_theme(profile, rep)
+    apply_startup_apps(profile, rep)
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(
+        {"current": name, "notification_policy": profile.get("notifications", "normal")},
+        indent=2,
+    ))
+
+    if rep.failures:
+        print(f"\nprofile switched with {len(rep.failures)} operation failure(s):")
+        for f in rep.failures:
+            print(f"  - {f}")
+        return 1
+    print("\nprofile switched cleanly.")
     return 0
 
 
 def current() -> int:
     if STATE_FILE.exists():
         print(json.loads(STATE_FILE.read_text()).get("current", "unknown"))
+    else:
+        print("none")
     return 0
 
 

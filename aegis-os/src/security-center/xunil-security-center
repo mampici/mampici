@@ -1,19 +1,33 @@
 #!/usr/bin/env python3
-"""Security Center (Xunil Phase 2 v0.1 skeleton).
+"""Xunil Security Center (v0.2 CLI).
 
-CLI mode now (no GUI dependency needed for CI/dev); PySide6 GUI added in Phase 2.
-Read-only posture checks first — actions come later, always via polkit helpers,
-never as a root GUI.
+Design rules (from the project review):
+- A check may only PASS on sufficient evidence; where evidence is partial, say so.
+- Controls have severities: mandatory > important > advisory.
+- Any mandatory failure means the verdict is NOT SECURE, regardless of score.
+- Output is grouped by category so users see which areas need attention.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+
+MANDATORY = {"B1", "B2", "B4", "M1", "N1"}
+IMPORTANT = {"N2", "D1", "T2"}
+
+CATEGORIES = {
+    "Boot & disk": {"B1", "B2", "B4"},
+    "MAC & isolation": {"M1"},
+    "Network": {"N1", "N2"},
+    "Devices": {"D1"},
+    "Privacy": {"T2"},
+}
 
 
 @dataclass
@@ -22,6 +36,22 @@ class Check:
     description: str
     passed: bool
     detail: str
+    confidence: str = "verified"  # or "assumed" when evidence is indirect
+
+    @property
+    def severity(self) -> str:
+        if self.control_id in MANDATORY:
+            return "mandatory"
+        if self.control_id in IMPORTANT:
+            return "important"
+        return "advisory"
+
+    @property
+    def category(self) -> str:
+        for cat, ids in CATEGORIES.items():
+            if self.control_id in ids:
+                return cat
+        return "Other"
 
 
 def _run(cmd: list[str]) -> tuple[bool, str]:
@@ -31,30 +61,49 @@ def _run(cmd: list[str]) -> tuple[bool, str]:
     return p.returncode == 0, (p.stdout.strip() or p.stderr.strip())
 
 
+def _luks_devices() -> list[str]:
+    ok, out = _run(["lsblk", "-o", "NAME,FSTYPE", "--json"])
+    if not ok:
+        return []
+    try:
+        return [
+            "/dev/" + d["name"]
+            for d in json.loads(out)["blockdevices"]
+            if d.get("fstype") == "crypto_LUKS"
+        ]
+    except (ValueError, KeyError):
+        return []
+
+
 def check_selinux() -> Check:
     ok, out = _run(["getenforce"])
-    passed = ok and out == "Enforcing"
-    return Check("M1", "SELinux enforcing", passed, out)
+    return Check("M1", "SELinux enforcing", ok and out == "Enforcing", out)
 
 
 def check_encryption() -> Check:
-    ok, out = _run(["lsblk", "-o", "FSTYPE", "--json"])
-    passed = ok and "crypto_LUKS" in out
-    return Check("B1", "Full-disk encryption (LUKS2)", passed, "LUKS present" if passed else "no crypto_LUKS block device")
+    """B1: LUKS2 present. This proves the root device is encrypted only partially:
+    a non-root LUKS volume would also pass. See detail for what was found."""
+    devices = _luks_devices()
+    if not devices:
+        return Check("B1", "Full-disk encryption (LUKS2)", False, "no LUKS device found")
+    versions = []
+    for dev in devices:
+        ok, out = _run(["cryptsetup", "luksDump", dev])
+        if not ok:
+            return Check("B1", "Full-disk encryption (LUKS2)", False, f"luksDump failed on {dev}")
+        m = re.search(r"^Version:\s*(\S+)", out, re.MULTILINE)
+        versions.append(f"{dev} (LUKS{m.group(1) if m else '?'})")
+    luks2 = all("LUKS2" in v for v in versions)
+    return Check(
+        "B1", "Full-disk encryption (LUKS2)", luks2,
+        "; ".join(versions) + " — verify the root mount lives inside one of these",
+        confidence="assumed",
+    )
 
 
 def check_tpm_enrollment() -> Check:
     """B2: a LUKS2 token of type systemd-tpm2 must exist on an encrypted device."""
-    ok, out = _run(["lsblk", "-o", "NAME,FSTYPE", "--json"])
-    if not ok:
-        return Check("B2", "LUKS key enrolled in TPM 2.0", False, f"lsblk failed: {out}")
-    devices = []
-    try:
-        for dev in json.loads(out)["blockdevices"]:
-            if dev.get("fstype") == "crypto_LUKS":
-                devices.append("/dev/" + dev["name"])
-    except (ValueError, KeyError):
-        return Check("B2", "LUKS key enrolled in TPM 2.0", False, "lsblk output unparsable")
+    devices = _luks_devices()
     if not devices:
         return Check("B2", "LUKS key enrolled in TPM 2.0", False, "no LUKS device found")
     for dev in devices:
@@ -62,13 +111,12 @@ def check_tpm_enrollment() -> Check:
         if ok and "systemd-tpm2" in out:
             return Check("B2", "LUKS key enrolled in TPM 2.0", True, f"tpm2 token on {dev}")
     return Check("B2", "LUKS key enrolled in TPM 2.0", False,
-                 f"LUKS device(s) {devices} have no systemd-tpm2 token (run: systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+2+7)")
+                 f"no systemd-tpm2 token on {devices} (run: systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+2+7)")
 
 
 def check_secure_boot() -> Check:
     ok, out = _run(["mokutil", "--sb-state"])
-    passed = ok and "SecureBoot enabled" in out
-    return Check("B4", "Secure Boot enabled", passed, out)
+    return Check("B4", "Secure Boot enabled", ok and "SecureBoot enabled" in out, out)
 
 
 def check_firewall() -> Check:
@@ -76,17 +124,21 @@ def check_firewall() -> Check:
     if not (ok and out == "running"):
         return Check("N1", "firewalld active (default-deny)", False, out or "not running")
     ok, zone = _run(["firewall-cmd", "--get-default-zone"])
-    if ok and zone == "public":
-        return Check("N1", "firewalld active (default-deny)", True, "default zone: public")
-    return Check("N1", "firewalld active (default-deny)", False, f"unexpected default zone: {zone}")
+    if not (ok and zone == "public"):
+        return Check("N1", "firewalld active (default-deny)", False, f"unexpected default zone: {zone}")
+    _ok, services = _run(["firewall-cmd", "--zone=public", "--list-services"])
+    return Check(
+        "N1", "firewalld active (default-deny)", True,
+        f"default zone public, enabled services: {services or 'none'}",
+        confidence="assumed",
+    )
 
 
 def check_ssh() -> Check:
-    ok, out = _run(["systemctl", "is-enabled", "sshd"])
     if not shutil.which("systemctl"):
         return Check("N2", "SSH disabled", False, "cannot verify (no systemctl)")
-    passed = not ok or "enabled" not in out
-    return Check("N2", "SSH disabled", passed, out)
+    ok, out = _run(["systemctl", "is-enabled", "sshd"])
+    return Check("N2", "SSH disabled", not ok or "enabled" not in out, out)
 
 
 USBGUARD_CONF = pathlib.Path("/etc/usbguard/usbguard-daemon.conf")
@@ -111,6 +163,10 @@ def check_abrt() -> Check:
         return Check("T2", "Crash reporting disabled", False, "cannot verify (no systemctl)")
     ok, out = _run(["systemctl", "is-enabled", "abrtd"])
     passed = not ok or "enabled" not in out
+    _ok, pkg = _run(["rpm", "-q", "abrt"])
+    if pkg and "not installed" not in pkg and not pkg.startswith("package"):
+        passed = False
+        out = f"abrtd {out}; abrt package PRESENT: {pkg}"
     return Check("T2", "Crash reporting disabled", passed, out)
 
 
@@ -126,21 +182,42 @@ CHECKS = [
 ]
 
 
-def posture() -> int:
+def posture(json_output: bool) -> int:
     results = [c() for c in CHECKS]
+    mandatory_failures = [r for r in results if r.severity == "mandatory" and not r.passed]
     score = sum(1 for r in results if r.passed) * 100 // len(results)
-    if "--json" in sys.argv:
-        print(json.dumps({"score": score, "checks": [r.__dict__ for r in results]}, indent=2))
-        return 0
-    print(f"Xunil Security Posture: {score}/100\n")
+
+    if json_output:
+        print(json.dumps({
+            "verdict": "NOT SECURE" if mandatory_failures else "OK (untested image)",
+            "score": score,
+            "mandatory_failures": [r.control_id for r in mandatory_failures],
+            "checks": [r.__dict__ for r in results],
+        }, indent=2))
+        return 1 if mandatory_failures else 0
+
+    verdict = "NOT SECURE — mandatory controls failing" if mandatory_failures else "OK (image itself still untested)"
+    print(f"Xunil Security Posture: {score}/100 — {verdict}\n")
+
+    current_cat = None
     for r in results:
-        mark = "PASS" if r.passed else "FAIL"
-        print(f"[{mark}] {r.control_id:<4} {r.description:<40} ({r.detail})")
-    return 0 if score >= 80 else 1
+        if r.category != current_cat:
+            current_cat = r.category
+            print(f"--- {current_cat} ---")
+        mark = {"mandatory": "[MANDATORY]", "important": "[important] ", "advisory": "[advisory] "}[r.severity]
+        state = "PASS" if r.passed else "FAIL"
+        extra = f" ({r.detail})" if r.detail else ""
+        conf = " [assumed]" if r.passed and r.confidence == "assumed" else ""
+        print(f"  {state:<4} {mark:<12} {r.control_id:<4} {r.description}{conf}{extra}")
+
+    if mandatory_failures:
+        print("\nFix these before anything else: " + ", ".join(r.control_id for r in mandatory_failures))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(prog="xunil-security-center")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
-    ap.parse_args()
-    raise SystemExit(posture())
+    args = ap.parse_args()
+    raise SystemExit(posture(args.json))

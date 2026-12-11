@@ -30,7 +30,10 @@ burden proportional to a small team (initially: one person).
 
 ## 2. Immutability and rollback
 
-Base recommendation: **Fedora Atomic** (Silverblue-equivalent with KDE).
+Base: **Fedora Atomic (bootc) — decided in ADR-0001**. Status: **planned**
+(migration plan in the ADR). The current ISO build is the package-based Step-1
+bridge: it proves the kickstart, config tree and baseline in VMs, and no release
+will be cut from it.
 
 - `/usr` is read-only; applications live in Flatpaks; `/etc` and `/home` writable.
 - Updates are atomic image deployments. A failed update cannot brick the system:

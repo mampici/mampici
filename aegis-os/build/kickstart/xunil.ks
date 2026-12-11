@@ -77,6 +77,10 @@ cp -a /etc/xunil/dnf/dnf.conf /etc/dnf/dnf.conf
 cp -a /etc/xunil/firewalld/* /etc/firewalld/ 2>/dev/null || true
 cp -a /etc/xunil/usbguard/* /etc/usbguard/ 2>/dev/null || true
 
+# --- installer defaults: encrypted BTRFS is the guided default for installs ---
+mkdir -p /usr/share/anaconda
+cp -a /etc/xunil/interactive-defaults.ks /usr/share/anaconda/interactive-defaults.ks
+
 # --- telemetry / phone-home hardening ---
 systemctl disable abrtd 2>/dev/null || true
 systemctl mask abrtd 2>/dev/null || true
@@ -91,6 +95,12 @@ systemctl enable snapper-timer.timer 2>/dev/null || true
 
 # --- build-time baseline verification: fails the image build on violation ---
 bash /etc/xunil/verify-baseline.sh
+
+# --- installer default must be staged ---
+[ -f /usr/share/anaconda/interactive-defaults.ks ] || {
+  echo 'BASELINE FAIL: interactive-defaults.ks not staged' >&2
+  exit 1
+}
 
 %end
 

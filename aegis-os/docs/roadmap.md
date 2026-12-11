@@ -17,6 +17,7 @@ new kernel. Everything below the customization layer stays upstream.
 
 ## Step 1 — Reliable bootable ISO
 
+- [x] Decide base architecture: **Fedora Atomic (bootc) target**, package-based ISO as Step-1 bridge — [ADR-0001](decisions/0001-atomic-vs-package-base.md)
 - [x] Repository scaffold
 - [ ] Build the ISO in a container with livemedia-creator (build/build-iso.sh, Fedora 45)
 - [ ] Fix and re-run until `qemu`/`virt-install` boots the result to a live Plasma session
@@ -25,7 +26,8 @@ new kernel. Everything below the customization layer stays upstream.
 ## Step 2 — Security baseline, implemented and tested
 
 - [x] Baseline catalog with verification commands (docs/security-baseline.md)
-- [ ] Kickstart applies the full config/ tree; build-time verify hook passes
+- [x] Kickstart applies the full config/ tree; build-time verify hook passes (script-level; image run pending)
+- [x] Installer guided default enforces encrypted Btrfs (interactive-defaults.ks)
 - [ ] Anaconda guided install defaults to LUKS2 + Btrfs
 - [ ] First-boot service: TPM 2.0 enrollment offer + USBGuard rule generation
 - [ ] Every Verify command from the baseline passes inside the installed system

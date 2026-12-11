@@ -4,6 +4,11 @@
 zero remote diagnostics, zero unsolicited outbound connections beyond what the
 user explicitly configures** (time sync, package updates, DNS).
 
+**Claim status: untested.** The table below is the design commitment — every
+component's intended state. It becomes evidence only when a built image has the
+outbound-connection smoke test run against it and results are recorded at the
+bottom of this file. Until then, treat control T1 as *configured*, not *tested*.
+
 This document is the audit that backs the claim. Every network-capable
 component in the base image is listed with its outbound behavior and its
 configured state in Xunil. Re-run this audit on every release.
