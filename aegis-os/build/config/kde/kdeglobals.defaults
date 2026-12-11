@@ -1,0 +1,15 @@
+# Xunil desktop defaults (applied at image build; user changes always win).
+# Part of the Xunil Plasma Global Theme (roadmap Step 4).
+[KDE]
+widgetStyle=Breeze
+SingleClick=false
+
+[General]
+ColorScheme=XunilDark
+desktopTheme=Xunil
+
+[Icons]
+Theme=Xunil
+
+[KdmTheme]
+Theme=Xunil

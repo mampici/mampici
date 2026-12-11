@@ -1,0 +1,11 @@
+{
+  "name": "school",
+  "description": "Focus mode: strict do-not-disturb, minimal background activity",
+  "power_profile": "balanced",
+  "services_stop": [],
+  "services_start": [],
+  "services_stop_system": ["bluetooth.service"],
+  "notifications": "dnd",
+  "startup_apps": [],
+  "theme": "light"
+}
