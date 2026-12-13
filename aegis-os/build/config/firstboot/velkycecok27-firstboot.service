@@ -1,0 +1,12 @@
+[Unit]
+Description=VelkyCecok27 first-boot setup (USBGuard policy, TPM enrollment offer)
+ConditionPathExists=!/var/lib/velkycecok27/firstboot-done
+After=multi-user.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/velkycecok27-firstboot
+StandardInput=tty
+TTYPath=/dev/tty1
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

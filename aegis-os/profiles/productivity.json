@@ -1,0 +1,10 @@
+{
+  "name": "productivity",
+  "description": "Default balanced profile",
+  "power_profile": "balanced",
+  "services_stop": [],
+  "services_start": ["bluetooth", "fwupd.service"],
+  "notifications": "normal",
+  "startup_apps": [],
+  "theme": "dark"
+}
