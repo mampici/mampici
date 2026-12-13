@@ -5,14 +5,14 @@ Date: 2026-12-11
 
 ## Decision
 
-Xunil targets **Fedora Atomic (Kinoite-style, bootc-based)** as its base
+VelkyCecok27 targets **Fedora Atomic (Kinoite-style, bootc-based)** as its base
 architecture. The current livemedia-creator package-based ISO build remains the
 **Step-1 stepping stone** for validating the security baseline in a VM, but it
 is explicitly *not* the final architecture and no release will be cut from it.
 
 ## Rationale
 
-Atomic directly provides three core Xunil requirements:
+Atomic directly provides three core VelkyCecok27 requirements:
 
 1. **Rollback** — atomic deployments mean a bad update can never leave the
    system unbootable (GRUB offers the previous deployment).

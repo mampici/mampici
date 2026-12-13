@@ -1,10 +1,10 @@
-# Xunil kickstart — Fedora base, KDE Plasma, security-first defaults
+# VelkyCecok27 kickstart — Fedora base, KDE Plasma, security-first defaults
 # Consumed by livemedia-creator (see build/build-iso.sh and docs/build.md).
 #
 # Path wiring (must match build-iso.sh):
-#   build host: repo mounted read-only at /xunil
-#   %post --nochroot: copy /xunil/build/config into $INSTALL_ROOT/etc/xunil
-#   chrooted %post: apply from /etc/xunil, then run /etc/xunil/verify-baseline.sh
+#   build host: repo mounted read-only at /velkycecok27
+#   %post --nochroot: copy /velkycecok27/build/config into $INSTALL_ROOT/etc/velkycecok27
+#   chrooted %post: apply from /etc/velkycecok27, then run /etc/velkycecok27/verify-baseline.sh
 
 lang en_US.UTF-8
 keyboard us
@@ -64,22 +64,28 @@ services --disabled=sshd,abrtd
 set -e
 # Bring the config tree into the image before chrooted %post runs
 INSTALL_ROOT="${INSTALL_ROOT:-/mnt/sysimage}"
-mkdir -p "$INSTALL_ROOT/etc/xunil"
-cp -a /xunil/build/config/. "$INSTALL_ROOT/etc/xunil/"
+mkdir -p "$INSTALL_ROOT/etc/velkycecok27"
+cp -a /velkycecok27/build/config/. "$INSTALL_ROOT/etc/velkycecok27/"
 %end
 
 %post --erroronfail
 set -e
 
-# --- apply Xunil config tree (already staged at /etc/xunil) ---
-cp -a /etc/xunil/sysctl.d/*.conf /etc/sysctl.d/
-cp -a /etc/xunil/dnf/dnf.conf /etc/dnf/dnf.conf
-cp -a /etc/xunil/firewalld/* /etc/firewalld/ 2>/dev/null || true
-cp -a /etc/xunil/usbguard/* /etc/usbguard/ 2>/dev/null || true
+# --- apply VelkyCecok27 config tree (already staged at /etc/velkycecok27) ---
+cp -a /etc/velkycecok27/sysctl.d/*.conf /etc/sysctl.d/
+cp -a /etc/velkycecok27/dnf/dnf.conf /etc/dnf/dnf.conf
+cp -a /etc/velkycecok27/firewalld/* /etc/firewalld/ 2>/dev/null || true
+cp -a /etc/velkycecok27/usbguard/* /etc/usbguard/ 2>/dev/null || true
 
 # --- installer defaults: encrypted BTRFS is the guided default for installs ---
 mkdir -p /usr/share/anaconda
-cp -a /etc/xunil/interactive-defaults.ks /usr/share/anaconda/interactive-defaults.ks
+cp -a /etc/velkycecok27/interactive-defaults.ks /usr/share/anaconda/interactive-defaults.ks
+
+# --- first-boot service: USBGuard policy generation + TPM enrollment offer ---
+install -m 0755 /etc/velkycecok27/firstboot/velkycecok27-firstboot /usr/local/bin/velkycecok27-firstboot
+install -m 0644 /etc/velkycecok27/firstboot/velkycecok27-firstboot.service \
+  /etc/systemd/system/velkycecok27-firstboot.service
+systemctl enable velkycecok27-firstboot.service
 
 # --- telemetry / phone-home hardening ---
 systemctl disable abrtd 2>/dev/null || true
@@ -94,11 +100,17 @@ flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flat
 systemctl enable snapper-timer.timer 2>/dev/null || true
 
 # --- build-time baseline verification: fails the image build on violation ---
-bash /etc/xunil/verify-baseline.sh
+bash /etc/velkycecok27/verify-baseline.sh
 
 # --- installer default must be staged ---
 [ -f /usr/share/anaconda/interactive-defaults.ks ] || {
   echo 'BASELINE FAIL: interactive-defaults.ks not staged' >&2
+  exit 1
+}
+
+# --- first-boot service must be installed and enabled ---
+[ -x /usr/local/bin/velkycecok27-firstboot ] && systemctl is-enabled velkycecok27-firstboot.service >/dev/null || {
+  echo 'BASELINE FAIL: first-boot service missing or not enabled' >&2
   exit 1
 }
 

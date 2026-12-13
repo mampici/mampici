@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""xunil-profiles: workspace profile switching (v0.2 prototype).
+"""velkycecok27-profiles: workspace profile switching (v0.2 prototype).
 
 Honest scope (from the project review):
 - Power profile, user services, allowlisted system services, Plasma color
@@ -8,7 +8,7 @@ Honest scope (from the project review):
   cannot stop arbitrary units.
 - Every operation failure is collected and reported; exit code is non-zero
   when any operation failed.
-- State is stored under ~/.config/xunil/.
+- State is stored under ~/.config/velkycecok27/.
 
 Privileged actions use pkexec (polkit policy ships with the desktop package).
 """
@@ -23,10 +23,10 @@ import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 PROFILE_DIRS = [
-    pathlib.Path("/usr/share/xunil/profiles"),
+    pathlib.Path("/usr/share/velkycecok27/profiles"),
     REPO_ROOT / "profiles",
 ]
-STATE_DIR = pathlib.Path.home() / ".config/xunil"
+STATE_DIR = pathlib.Path.home() / ".config/velkycecok27"
 STATE_FILE = STATE_DIR / "current-profile"
 AUTOSTART_DIR = pathlib.Path.home() / ".config/autostart"
 
@@ -39,7 +39,7 @@ SYSTEM_UNIT_ALLOWLIST = {
     "snapper-timer.timer",
 }
 
-AUTOSTART_PREFIX = "xunil-autostart-"
+AUTOSTART_PREFIX = "velkycecok27-autostart-"
 
 
 def load_profile(name: str) -> dict:
@@ -140,9 +140,9 @@ def apply_startup_apps(profile: dict, rep: Reporter) -> None:
             entry.write_text(
                 "[Desktop Entry]\n"
                 "Type=Application\n"
-                f"Name=Xunil profile autostart: {app}\n"
+                f"Name=VelkyCecok27 profile autostart: {app}\n"
                 f"Exec={app}\n"
-                "X-XunilManaged=true\n"
+                "X-VelkyCecok27Managed=true\n"
             )
             rep.report(f"autostart add {app}", True, "ok")
 
@@ -182,7 +182,7 @@ def current() -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(prog="xunil-profiles")
+    ap = argparse.ArgumentParser(prog="velkycecok27-profiles")
     ap.add_argument("command", choices=["switch", "current", "list"])
     ap.add_argument("profile", nargs="?")
     args = ap.parse_args()

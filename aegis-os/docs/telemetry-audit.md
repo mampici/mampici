@@ -1,6 +1,6 @@
 # Telemetry & Phone-Home Audit
 
-**Claim we make to users:** Xunil performs **zero telemetry, zero analytics,
+**Claim we make to users:** VelkyCecok27 performs **zero telemetry, zero analytics,
 zero remote diagnostics, zero unsolicited outbound connections beyond what the
 user explicitly configures** (time sync, package updates, DNS).
 
@@ -11,11 +11,11 @@ bottom of this file. Until then, treat control T1 as *configured*, not *tested*.
 
 This document is the audit that backs the claim. Every network-capable
 component in the base image is listed with its outbound behavior and its
-configured state in Xunil. Re-run this audit on every release.
+configured state in VelkyCecok27. Re-run this audit on every release.
 
 ## Audit table
 
-| Component | Upstream behavior | Xunil state | Verify |
+| Component | Upstream behavior | VelkyCecok27 state | Verify |
 |---|---|---|---|
 | dnf/librepo | `countme` sends weekly anonymized install counter | **countme=false**; `zchunk` metadata fetch only when updating | `grep countme /etc/dnf/dnf.conf` |
 | PackageKit | periodic refresh; usage metrics off by default | enabled for update *notification* only, never auto-install | `pkcon get-transactions` |
@@ -51,4 +51,4 @@ Record result + date + image version here:
 
 | Image | Date | Result |
 |---|---|---|
-| xunil-0.1.0 | (pending first build) | — |
+| velkycecok27-0.1.0 | (pending first build) | — |

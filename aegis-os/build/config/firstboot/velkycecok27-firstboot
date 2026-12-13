@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""VelkyCecok27 first-boot setup (runs once, as a systemd service).
+
+Tasks, in order of security value:
+1. USBGuard: generate a permanent policy from currently attached devices so the
+   default-block rule does not lock out the user's own hardware.
+2. TPM 2.0: if the root device is LUKS2-encrypted and has no systemd-tpm2 token,
+   offer to enroll (needs a TTY interaction; skips cleanly otherwise).
+
+Marker file /var/lib/velkycecok27/firstboot-done prevents re-running.
+"""
+import pathlib
+import shutil
+import subprocess
+import sys
+
+MARKER = pathlib.Path("/var/lib/velkycecok27/firstboot-done")
+USBGUARD_RULES = pathlib.Path("/etc/usbguard/rules.conf")
+
+
+def run(cmd: list[str]) -> tuple[bool, str]:
+    if not shutil.which(cmd[0]):
+        return False, f"{cmd[0]} not installed"
+    p = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return p.returncode == 0, (p.stdout.strip() or p.stderr.strip())
+
+
+def usbguard_setup() -> str:
+    if not USBGUARD_RULES.exists():
+        ok, out = run(["usbguard", "generate-policy", "--no-hash"])
+        if not ok:
+            return f"usbguard policy generation skipped: {out}"
+        USBGUARD_RULES.write_text(out + "\n")
+        return "usbguard policy generated from present devices"
+    return "usbguard rules already present"
+
+
+def find_luks_root() -> str | None:
+    p = subprocess.run(["lsblk", "-o", "NAME,FSTYPE,MOUNTPOINT", "--json"],
+                       capture_output=True, text=True, check=False)
+    if p.returncode != 0:
+        return None
+    import json
+    try:
+        for d in json.loads(p.stdout)["blockdevices"]:
+            if d.get("fstype") == "crypto_LUKS":
+                return "/dev/" + d["name"]
+    except (ValueError, KeyError):
+        return None
+    return None
+
+
+def tpm_enroll() -> str:
+    dev = find_luks_root()
+    if not dev:
+        return "no LUKS device; TPM enrollment not applicable"
+    ok, out = run(["cryptsetup", "luksDump", dev])
+    if ok and "systemd-tpm2" in out:
+        return f"{dev} already has a tpm2 token"
+    ok, out = run(["systemd-cryptenroll", "--tpm2-device=list"])
+    if not ok or "tpm" not in out.lower():
+        return "no TPM 2.0 device detected; enrollment skipped"
+    print("TPM 2.0 detected. Enroll LUKS key into TPM now? [y/N]")
+    try:
+        if input().strip().lower() != "y":
+            return "TPM enrollment declined by user"
+    except EOFError:
+        return "TPM enrollment skipped (no interactive TTY)"
+    ok, out = run(["systemd-cryptenroll", "--tpm2-device=auto", "--tpm2-pcrs=0+2+7", dev])
+    return f"TPM enrollment: {out if ok else 'FAILED: ' + out}"
+
+
+def main() -> int:
+    if MARKER.exists():
+        return 0
+    print("[velkycecok27-firstboot] " + usbguard_setup())
+    print("[velkycecok27-firstboot] " + tpm_enroll())
+    MARKER.parent.mkdir(parents=True, exist_ok=True)
+    MARKER.write_text("done\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

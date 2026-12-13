@@ -1,6 +1,6 @@
-# Anaconda interactive defaults for Xunil installs.
+# Anaconda interactive defaults for VelkyCecok27 installs.
 # Installed into the live image at /usr/share/anaconda/interactive-defaults.ks
-# (see xunil.ks %post). This makes ENCRYPTED BTRFS the guided default so every
+# (see velkycecok27.ks %post). This makes ENCRYPTED BTRFS the guided default so every
 # normal install starts from full-disk LUKS2; the user must set the passphrase
 # in the UI. Deliberately disabling encryption in the UI is possible and is
 # recorded as an explicit downgrade (see docs/security-baseline.md B1).

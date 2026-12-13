@@ -15,7 +15,7 @@ grep -q '^countme=false' /etc/dnf/dnf.conf || fail "dnf countme not disabled"
 rpm -q abrt >/dev/null 2>&1 && fail "abrt must not be in the image"
 
 # hardened sysctls applied
-[ -f /etc/sysctl.d/70-xunil-hardening.conf ] || fail "hardening sysctls missing"
+[ -f /etc/sysctl.d/70-velkycecok27-hardening.conf ] || fail "hardening sysctls missing"
 
 # usbguard: config present AND default-block policy
 [ -f /etc/usbguard/usbguard-daemon.conf ] || fail "usbguard config missing"
@@ -32,6 +32,6 @@ systemctl is-enabled sshd >/dev/null 2>&1 \
   && fail "sshd must be disabled/masked" || true
 
 # baseline tree retained in image for auditability
-[ -f /etc/xunil/verify-baseline.sh ] || fail "baseline tree missing from /etc/xunil"
+[ -f /etc/velkycecok27/verify-baseline.sh ] || fail "baseline tree missing from /etc/velkycecok27"
 
 echo "Baseline verification passed."

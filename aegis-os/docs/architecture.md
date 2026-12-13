@@ -1,4 +1,4 @@
-# Xunil Architecture
+# VelkyCecok27 Architecture
 
 ## 1. Layer model
 
@@ -51,7 +51,7 @@ Update policy (user-controlled, enforced by us):
 
 ```
 UEFI firmware
-  └─ PK / KEK / db (Xunil keys, or distro shim keys in dev)
+  └─ PK / KEK / db (VelkyCecok27 keys, or distro shim keys in dev)
       └─ shim (signed)
           └─ GRUB (signed)
               └─ kernel + initramfs (signed)
@@ -60,7 +60,7 @@ UEFI firmware
                           └─ LUKS2 keyslot policy bound to PCRs 0,2,7
 ```
 
-- Dev builds sign with an Xunil test key that the user enrolls once
+- Dev builds sign with an VelkyCecok27 test key that the user enrolls once
   (`mokutil`/systemd-boot flow documented in docs/build.md).
 - TPM-sealed LUKS: `systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+2+7`.
   If bootloader, kernel, or Secure Boot policy changes → PCR values change →
@@ -93,18 +93,18 @@ Firewall, USBGuard, App permissions, Updates policy, Telemetry proof.
 Reads state via `pkexec`-gated helper scripts; never runs as root itself.
 
 ### workspace-profiles (Python daemon + CLI)
-Declarative profile files in /usr/share/xunil/profiles (also in profiles/ here).
+Declarative profile files in /usr/share/velkycecok27/profiles (also in profiles/ here).
 On switch: applies power profile, enables/disables its service set, adjusts
 notification policy, theme, and startup apps. State kept in
-`~/.config/xunil/current-profile`.
+`~/.config/velkycecok27/current-profile`.
 
-## 7. The Xunil desktop experience (customization layer)
+## 7. The VelkyCecok27 desktop experience (customization layer)
 
-Xunil does **not** replace Plasma — it heavily customizes it. A new desktop
+VelkyCecok27 does **not** replace Plasma — it heavily customizes it. A new desktop
 environment is a decade-scale project; a customization layer is a Phase-4-sized
 project with 95% of the visible identity payoff.
 
-What the Xunil desktop experience means, concretely:
+What the VelkyCecok27 desktop experience means, concretely:
 
 - **Global theme**: our own Plasma color scheme (dark default, light variant),
   window decorations, Aurorae theme, icon pack, cursors

@@ -1,4 +1,4 @@
-# Xunil Roadmap
+# VelkyCecok27 Roadmap
 
 Status legend: [ ] todo · [~] in progress · [x] done
 
@@ -6,12 +6,12 @@ The development sequence, in order:
 
 1. Make the build system produce a reliable bootable ISO
 2. Implement and test the security baseline
-3. Develop the Xunil Security Center
-4. Build the Xunil desktop experience (customization layer — see docs/architecture.md §7)
+3. Develop the VelkyCecok27 Security Center
+4. Build the VelkyCecok27 desktop experience (customization layer — see docs/architecture.md §7)
 5. Add the installer, updater and recovery tools
 6. Test on virtual machines, then real hardware
 
-**Standing distinction:** Xunil is a hardened Fedora distribution with a deeply
+**Standing distinction:** VelkyCecok27 is a hardened Fedora distribution with a deeply
 customized desktop experience — **not** a new desktop environment and **not** a
 new kernel. Everything below the customization layer stays upstream.
 
@@ -28,12 +28,14 @@ new kernel. Everything below the customization layer stays upstream.
 - [x] Baseline catalog with verification commands (docs/security-baseline.md)
 - [x] Kickstart applies the full config/ tree; build-time verify hook passes (script-level; image run pending)
 - [x] Installer guided default enforces encrypted Btrfs (interactive-defaults.ks)
+- [x] First-boot service implemented: USBGuard policy generation + TPM enrollment offer (velkycecok27-firstboot)
+- [ ] Run the actual build on a Fedora host and boot the ISO in a VM
 - [ ] Anaconda guided install defaults to LUKS2 + Btrfs
 - [ ] First-boot service: TPM 2.0 enrollment offer + USBGuard rule generation
 - [ ] Every Verify command from the baseline passes inside the installed system
 - [ ] Telemetry audit executed on the produced image, results committed
 
-## Step 3 — Xunil Security Center
+## Step 3 — VelkyCecok27 Security Center
 
 - [x] v0.1 CLI: posture scanner (SELinux, LUKS, TPM *enrollment*, Secure Boot,
       firewall + policy, SSH, USBGuard + policy, crash reporting)
@@ -42,9 +44,9 @@ new kernel. Everything below the customization layer stays upstream.
 - [ ] PySide6 GUI shell around the CLI core
 - [ ] systemd service hardening review (`systemd-analyze security` < 5)
 
-## Step 4 — Xunil desktop experience
+## Step 4 — VelkyCecok27 desktop experience
 
-- [ ] Xunil global theme: Plasma color scheme, window decorations, icon pack
+- [ ] VelkyCecok27 global theme: Plasma color scheme, window decorations, icon pack
 - [ ] SDDM login screen theme
 - [ ] System sounds + default wallpaper set
 - [ ] KRunner as universal search: apps, files, settings, commands, web

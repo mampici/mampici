@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Xunil Security Center (v0.2 CLI).
+"""VelkyCecok27 Security Center (v0.2 CLI).
 
 Design rules (from the project review):
 - A check may only PASS on sufficient evidence; where evidence is partial, say so.
@@ -197,7 +197,7 @@ def posture(json_output: bool) -> int:
         return 1 if mandatory_failures else 0
 
     verdict = "NOT SECURE — mandatory controls failing" if mandatory_failures else "OK (image itself still untested)"
-    print(f"Xunil Security Posture: {score}/100 — {verdict}\n")
+    print(f"VelkyCecok27 Security Posture: {score}/100 — {verdict}\n")
 
     current_cat = None
     for r in results:
@@ -217,7 +217,7 @@ def posture(json_output: bool) -> int:
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(prog="xunil-security-center")
+    ap = argparse.ArgumentParser(prog="velkycecok27-security-center")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args()
     raise SystemExit(posture(args.json))
